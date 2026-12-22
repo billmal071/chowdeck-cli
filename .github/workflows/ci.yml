@@ -30,8 +30,8 @@ jobs:
       # Tests use a local fake Chowdeck server and must never touch a real keychain.
       CHOWDECK_KEYCHAIN: "off"
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -43,24 +43,14 @@ jobs:
     name: Package contents
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - name: The package holds the CLI and skill, and no tests or saved replies
-        shell: bash
-        run: |
-          npm pack --dry-run --json > pack.json
-          node -e '
-            const files = JSON.parse(require("fs").readFileSync("pack.json", "utf8"))[0].files.map((f) => f.path);
-            const need = ["dist/cli.js", "skills/chowdeck/SKILL.md", "LICENSE", "README.md", "package.json"];
-            const missing = need.filter((f) => !files.includes(f));
-            const extra = files.filter((f) => /\.test\.js$|^dist\/testing\/|^src\/|^docs\//.test(f) || (/\.json$/.test(f) && f !== "package.json"));
-            if (missing.length || extra.length) { console.error({ missing, extra }); process.exit(1); }
-            console.log(files.join("\n"));
-          '
+        run: node scripts/check-package.mjs
       - name: The installed command runs
         shell: bash
         run: |
