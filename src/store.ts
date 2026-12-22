@@ -118,6 +118,12 @@ export class Store {
     return withLock(join(this.dir, "checkout.lock"), "another chowdeck command is still using the cart or checkout", fn);
   }
 
+  /** One quote at a time: each sends the cart to Chowdeck, then prices whatever cart is there. */
+  async lockQuote<T>(fn: () => Promise<T>): Promise<T> {
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    return withLock(join(this.dir, "quote.lock"), "another chowdeck quote is still running", fn);
+  }
+
   /** Append-only log of every order attempt and result. */
   async log(entry: Record<string, unknown>): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });

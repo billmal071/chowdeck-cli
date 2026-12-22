@@ -107,15 +107,20 @@ export class McpClient {
     return ((await this.request("tools/list", {})).tools ?? []) as ToolInfo[];
   }
 
-  /** Calls a tool and returns its business payload; throws ChowdeckError when the tool failed. */
-  async call(name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  /** Signs in and greets the server, so that a call made next is sent without that wait. */
+  async connect(tool?: string): Promise<void> {
     try {
       await this.init();
     } catch (e) {
-      // The tool call was never sent, so nothing about it is uncertain.
+      // No tool call was sent, so nothing about one is uncertain.
       this.ready = undefined;
-      throw new ChowdeckError((e as Error).message, name);
+      throw new ChowdeckError((e as Error).message, tool);
     }
+  }
+
+  /** Calls a tool and returns its business payload; throws ChowdeckError when the tool failed. */
+  async call(name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    await this.connect(name);
     let result: Record<string, unknown>;
     try {
       result = await this.request("tools/call", { name, arguments: args });

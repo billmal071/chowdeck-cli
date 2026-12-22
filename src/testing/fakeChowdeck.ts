@@ -27,6 +27,8 @@ export interface FakeOptions {
   cartReply?: (items: WireItem[]) => Record<string, unknown>;
   /** get_vendor_catalog returns this many items a page, whatever per_page asks for. */
   pageSize?: number;
+  /** `initialize` answers after this many milliseconds. */
+  initDelayMs?: number;
   /** This many `initialize` requests are answered with HTTP 503. */
   initFailures?: number;
   /** confirm_checkout answers after this many milliseconds. */
@@ -168,6 +170,7 @@ export class FakeChowdeck {
       this.opts.initFailures! -= 1;
       return { status: 503, body: { message: "busy" } };
     }
+    if (msg.method === "initialize" && this.opts.initDelayMs) await new Promise((r) => setTimeout(r, this.opts.initDelayMs));
     if (msg.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake" } });
     if (msg.method === "tools/list") return reply({ tools: [{ name: "get_vendor_catalog" }, { name: "confirm_checkout" }] });
     if (msg.method !== "tools/call") return { status: 200, body: { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "no such method" } } };

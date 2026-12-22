@@ -137,7 +137,9 @@ export function cartMismatch(cart: Cart, serverLines: Record<string, unknown>[])
 
   const byItem: [string, number][] = [];
   const byChoice: [string, number][] = [];
+  const byPack: [string, number][] = [];
   let listsChoices = false;
+  let listsPacks = false;
   for (const line of serverLines) {
     const type = get(line, "type");
     if (type === "container") continue;
@@ -151,9 +153,18 @@ export function cartMismatch(cart: Cart, serverLines: Record<string, unknown>[])
     if (Array.isArray(mods)) listsChoices = true;
     byItem.push([String(id), q]);
     byChoice.push([`${id} [${choices(mods)}]`, q]);
+    const pack = get(line, "pack_reference");
+    if (pack !== undefined && pack !== null) listsPacks = true;
+    byPack.push([`${id} in pack ${text(pack) || "(none)"}`, q]);
   }
   const items = differ(tally(cart.items.map((i) => [String(i.item_id), i.quantity])), tally(byItem));
-  if (items || !listsChoices) return items;
+  if (items) return items;
+  // Packs are compared only when this cart names some: otherwise they are Chowdeck's to name.
+  if (listsPacks && cart.items.some((i) => i.pack_reference)) {
+    const packs = differ(tally(cart.items.map((i) => [`${i.item_id} in pack ${i.pack_reference ? text(i.pack_reference) : "(none)"}`, i.quantity])), tally(byPack));
+    if (packs) return packs;
+  }
+  if (!listsChoices) return null;
   return differ(tally(cart.items.map((i) => [`${i.item_id} [${choices(i.modifiers)}]`, i.quantity])), tally(byChoice));
 }
 

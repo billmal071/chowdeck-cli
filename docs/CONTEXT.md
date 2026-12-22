@@ -10,7 +10,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (117 tests; line coverage 93%); see "Not yet tested" under Decisions |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (122 tests; line coverage 94%); see "Not yet tested" under Decisions |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
@@ -66,19 +66,17 @@ Do these on the computer that is signed in. A cloud session can't sign in.
    - Copy the real shape into `src/testing/fakeChowdeck.ts`, then run `npm test`.
    - `expires_at` must be a full timestamp with a time zone (as in `2026-12-22T17:03:00Z`) or the CLI refuses to order. If the real one differs, change `expiryMs` in `src/fields.ts` to match it.
    - These checks refuse when the reply is not shaped as guessed, so a real reply may show they need the real names (each says "rerun with --json and report it"):
-     - `quote` needs the cart reply's lines at `data.items`, `data.cart_items` or `data.cart.items`, each with `item_id` and `quantity` (`cartMismatch` in `src/cart.ts`).
+     - `quote` needs the cart reply's lines at `data.items`, `data.cart_items` or `data.cart.items` (it checks every one of them that is a list), each with `item_id` and `quantity` (`cartMismatch` in `src/cart.ts`).
      - `quote` treats a `get_cart` error as "no cart yet" only when the reply's `status` is "failed". If the real "no cart" answer is shaped differently, every first quote for a vendor fails.
      - `quote` compares choices only when the cart reply lists `modifiers` as an array (of `menu_group_id`, `id`, `quantity`) on a line; it refuses `modifiers` in any other form, and warns when the cart has choices and no line lists any. It refuses any line whose `type` is not `menu` or `container`, and any quantity that is not a whole number of 0 or more.
      - `quote` needs `quote.currency` to be NGN, GHS, XAF or XOF.
      - `order --confirm` counts a reply as an order only when its `status` is "success".
      - `--tip` needs the menu item's `currency`, recorded when it is added. A cart filled before 2026-12-22 has none: clear it and add the items again.
-   - Left from the 2026-12-22 reviews, each needing a rare sequence; fix test-first:
-     - `cart clear` is allowed two minutes after a confirmation started, even if that command is still waiting to send it (it can wait longer than that for the sign-in lock and slow requests). Re-check the checkout just before sending `confirm_checkout`.
-     - Two quotes for different carts, with the cart changed back between them, can leave a quote priced for one cart saved under the other's hash.
-     - Several tests wait a fixed 450 ms for a command to reach a delayed fake reply; on a very slow runner they may not exercise the race they are for. Wait for the fake to see the call.
-     - `logout` does not revoke tokens at Chowdeck.
-     - `quote` skips `container` lines whatever their number (their cost is in the quoted total and counts against the spend limit), does not compare `pack_reference`, and reads lines from the first of its three places that holds a list without looking at the others.
-     - If the log can't be written just before `confirm_checkout` is sent, the command stops with the checkout left `confirming` and nothing sent; `cart clear` resolves it.
+   - Left from the 2026-12-22 reviews:
+     - `logout` can't end the sign-in at Chowdeck: its sign-in server names no revocation endpoint (public metadata read 2026-12-22). `logout` says so. If one appears, call it from `logout`.
+     - Packaging (`container`) lines in Chowdeck's cart are counted and shown by `quote`, not limited: nothing in a real reply seen so far says how many to expect.
+     - `pack_reference` is compared only when the cart names packs and the reply lists them. If Chowdeck renames packs, every quote with `--pack` is refused; read a real reply.
+     - After the last look at the checkout, `confirm_checkout` is sent at once, but a sign-in that expires in that instant is renewed first, which can wait for another command.
 3. **One small real order.** The user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
 4. **Update the status notes** in `README.md` ("Status: early") and `docs/index.html` ("Where it stands"), and the status table above.
 5. **Try the skill with a real agent** (`chowdeck skill install`) with the cap at 1: it should ask about required options, show the whole quote and stop for approval.
