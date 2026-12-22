@@ -1,6 +1,6 @@
 # Install and set up
 
-Needs Node 20 or newer.
+Needs Node 24 or newer.
 
 ## 1. Install the CLI
 
