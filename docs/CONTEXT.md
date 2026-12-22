@@ -72,6 +72,11 @@ Do these on the computer that is signed in. A cloud session can't sign in.
      - `quote` needs `quote.currency` to be NGN, GHS, XAF or XOF.
      - `order --confirm` counts a reply as an order only when its `status` is "success".
      - `--tip` needs the menu item's `currency`, recorded when it is added. A cart filled before 2026-12-22 has none: clear it and add the items again.
+   - Left from the 2026-12-22 reviews, each needing a rare sequence; fix test-first:
+     - `cart clear` is allowed two minutes after a confirmation started, even if that command is still waiting to send it (it can wait longer than that for the sign-in lock and slow requests). Re-check the checkout just before sending `confirm_checkout`.
+     - Two quotes for different carts, with the cart changed back between them, can leave a quote priced for one cart saved under the other's hash.
+     - Several tests wait a fixed 450 ms for a command to reach a delayed fake reply; on a very slow runner they may not exercise the race they are for. Wait for the fake to see the call.
+     - `logout` does not revoke tokens at Chowdeck.
 3. **One small real order.** The user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
 4. **Update the status notes** in `README.md` ("Status: early") and `docs/index.html` ("Where it stands"), and the status table above.
 5. **Try the skill with a real agent** (`chowdeck skill install`) with the cap at 1: it should ask about required options, show the whole quote and stop for approval.

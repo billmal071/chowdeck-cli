@@ -181,6 +181,7 @@ async function main(argv: string[]): Promise<void> {
       await store.saveSettings(fresh);
       Object.assign(settings, fresh);
     });
+  const paying = (p: Settings["payment"]) => `${p.method}${p.payment_method_id ? ` ${p.payment_method_id}` : ""}${p.split_payment_with_wallet ? " + wallet" : ""}`;
   const capMinor = (currency: string) => {
     const n: unknown = settings.max_spend;
     if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) throw new Error("the spend limit in your settings is not a positive number, so nothing can be checked against it; set it with `chowdeck config --max-spend AMOUNT`");
@@ -534,8 +535,8 @@ async function main(argv: string[]): Promise<void> {
         const pending = await store.lockCheckout(async () => {
           const was = await store.checkout();
           // While the command that is confirming is still running, its answer is still coming.
-          // (It gives up within the request timeout; two minutes covers that and a reused process number.)
-          if (was?.state === "confirming" && was.confirming_pid && alive(was.confirming_pid) && Date.now() - Date.parse(was.confirming_at ?? "") < 120_000) {
+          // After two minutes the process number may belong to something else, so it no longer counts.
+          if (was?.state === "confirming" && was.confirming_pid && alive(was.confirming_pid) && Math.abs(Date.now() - Date.parse(was.confirming_at ?? "")) < 120_000) {
             throw new Error("another chowdeck command is still confirming an order; wait for it to finish, then look at its result before clearing the cart");
           }
           const now = await store.cart();
@@ -591,6 +592,7 @@ async function main(argv: string[]): Promise<void> {
     const addressId = needAddress();
     const cart = await store.cart();
     if (!cart.items.length || cart.vendor_id === null) throw new Error("the cart is empty");
+    if ((v.promo?.length ?? 0) > 10) throw new Error("at most 10 promo codes"); // before anything is changed
     // A new quote replaces the last one from the start: if this one fails, the old one must not
     // stay orderable with a tip, promo code or payment method the user has since changed.
     await invalidateQuote();
@@ -626,7 +628,7 @@ async function main(argv: string[]): Promise<void> {
     // app. If its lines can't be found or read, that can't be shown, so refuse then too.
     const linesAt = ["data.items", "data.cart_items", "data.cart.items"].find((path) => Array.isArray(get(synced, path)));
     if (!linesAt) throw new ChowdeckError("could not find the item lines in Chowdeck's cart reply, so it can't be checked against this cart; rerun with --json and report it", undefined, synced);
-    const mismatch = cartMismatch(cart, list(synced, linesAt).filter((i) => !pick(i, "type") || pick(i, "type") === "menu"));
+    const mismatch = cartMismatch(cart, list(synced, linesAt)); // every line: it refuses kinds that were not sent
     if (mismatch) {
       throw new ChowdeckError(
         `Chowdeck's cart for this vendor does not match this cart (${mismatch}). Remove the extra items in the Chowdeck app, then quote again`,
@@ -645,7 +647,6 @@ async function main(argv: string[]): Promise<void> {
       args.payment_method_id = settings.payment.payment_method_id;
       if (settings.payment.split_payment_with_wallet) args.split_payment_with_wallet = true;
     }
-    if ((v.promo?.length ?? 0) > 10) throw new Error("at most 10 promo codes");
     if (v.promo?.length) args.promo_codes = v.promo;
     if (v.tip !== undefined) {
       amountArg("--tip", v.tip); // is it an amount at all?
@@ -713,7 +714,7 @@ async function main(argv: string[]): Promise<void> {
       ...amountLines,
       total ? `to pay: ${formatMoney(total.minor, currency)} (from quote.${total.key})` : "to pay: not identified in the quote; ordering is disabled. Rerun with --json and report the quote.",
       `deliver to: ${settings.address_label || text(addressId)}`,
-      `pay with: ${settings.payment.method}${settings.payment.payment_method_id ? ` ${settings.payment.payment_method_id}` : ""}`,
+      `pay with: ${paying(settings.payment)}`,
       pending.expires_at ? `quote expires: ${pending.expires_at}` : "quote expires: not identified in the quote; ordering is disabled. Rerun with --json and report the quote.",
       total && total.minor > cap ? `over your max spend of ${formatMoney(cap, currency)}: raise it with \`chowdeck config --max-spend\` only if you mean to` : "",
       "Nothing has been ordered or paid. Run `chowdeck order` to review, then `chowdeck order --confirm` to place it.",
@@ -728,9 +729,9 @@ async function main(argv: string[]): Promise<void> {
     await assertResolved();
     if (pending.state === "failed") throw new Error(`the last confirmation failed (${pending.error ?? "see history"}); run \`chowdeck quote\` again`);
     const cart = await store.cart();
+    if (!pending.payment) throw new Error("this quote was made by an older version of chowdeck, which did not record how it would be paid; run `chowdeck quote` again");
     if (cartHash(cart, settings.address_id, pending.payment) !== pending.cart_hash) throw new Error("the cart or address changed since the quote; run `chowdeck quote` again");
-    const paying = (p: Settings["payment"]) => `${p.method}${p.payment_method_id ? ` ${p.payment_method_id}` : ""}${p.split_payment_with_wallet ? " + wallet" : ""}`;
-    if (!pending.payment || paying(pending.payment) !== paying(settings.payment)) throw new Error("the payment method changed since the quote; run `chowdeck quote` again");
+    if (paying(pending.payment) !== paying(settings.payment)) throw new Error("the payment method changed since the quote; run `chowdeck quote` again");
     const assertFresh = () => {
       const expires = expiryMs(pending.expires_at);
       if (expires === null) throw new Error("the quote's expiry could not be read, so it can't be shown to be still valid; ordering is disabled. Run `chowdeck quote --json` and report the reply");
@@ -748,7 +749,7 @@ async function main(argv: string[]): Promise<void> {
 
     if (!v.confirm) {
       return out(
-        { dry_run: true, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency, expires_at: pending.expires_at },
+        { dry_run: true, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency, payment: pending.payment, expires_at: pending.expires_at },
         `DRY RUN: would order ${summary}.\nRe-run with --confirm to place and pay for it${pending.expires_at ? ` before ${pending.expires_at}` : ""}.`,
       );
     }
@@ -767,12 +768,15 @@ async function main(argv: string[]): Promise<void> {
     });
     /** Records the result, unless the checkout is no longer this one (cleared, or a later order's). */
     const settle = (result: PendingCheckout, emptyCart = false) =>
-      store.lockCheckout(async () => {
-        const now = await store.checkout();
-        if (now?.checkout_id !== pending.checkout_id || now.state !== "confirming") return;
-        await store.saveCheckout(result);
-        if (emptyCart) await store.saveCart({ vendor_id: null, items: [], synced: [], synced_vendor_id: null });
-      });
+      store
+        .lockCheckout(async () => {
+          const now = await store.checkout();
+          if (now?.checkout_id !== pending.checkout_id || now.state !== "confirming") return;
+          await store.saveCheckout(result);
+          if (emptyCart) await store.saveCart({ vendor_id: null, items: [], synced: [], synced_vendor_id: null });
+        })
+        // The outcome below must still be reported. The checkout stays `confirming`, which blocks another order.
+        .catch((e: Error) => console.error(`warning: could not record the result locally (${clean(e.message)}); it is in the order log`));
     await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
     let p: Record<string, unknown>;
     try {

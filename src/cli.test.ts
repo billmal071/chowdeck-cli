@@ -531,6 +531,7 @@ test("an option or argument that the command does not take is refused, not ignor
     assert.match((await run("pay", "use", "wallet", "77")).err, /usage: chowdeck pay use/);
     assert.match((await run("menu", "501", "--page", "abc")).err, /--page must be a whole number/);
     assert.match((await run("quote", ...Array.from({ length: 11 }, (_, i) => `--promo=P${i}`))).err, /at most 10 promo codes/);
+    assert.match((await run("order")).out, /DRY RUN/, "a refused quote command leaves the earlier quote alone");
     await ok("quote");
     assert.match(await ok("order", "--confirm", "--json"), /ord-1/);
   } finally {
@@ -637,6 +638,13 @@ test("the quote is refused unless Chowdeck's cart holds exactly the lines that w
     assert.equal(unknownShape.fake.calls.some((c) => c.name === "prepare_checkout"), false);
   } finally {
     await unknownShape.fake.stop();
+  }
+  const combo = await filledCart({ cartReply: (items) => ({ id: "cart-1", items: [...items, { item_id: 777, type: "combo", quantity: 3 }, { item_id: 44899, type: "container", quantity: 1 }] }) });
+  try {
+    assert.match((await combo.run("quote")).err, /does not match this cart \(a line of type combo that this CLI did not send\)/);
+    assert.equal(combo.fake.calls.some((c) => c.name === "prepare_checkout"), false);
+  } finally {
+    await combo.fake.stop();
   }
   const swapped = await filledCart({ cartReply: () => ({ id: "cart-1", items: [{ item_id: 301, type: "menu", quantity: 9 }, { item_id: 999, type: "menu", quantity: 5 }] }) });
   try {
@@ -824,9 +832,16 @@ test("order shows the payment method that was quoted and refuses if the setting 
   try {
     await ok("pay", "use", "card", "77");
     await ok("quote");
-    assert.match(await ok("order"), /paid by card 77/);
+    await ok("pay", "use", "card", "77", "--split-wallet");
+    assert.match(await ok("quote"), /pay with: card 77 \+ wallet/);
+    assert.match(await ok("order"), /paid by card 77 \+ wallet/);
+    assert.equal(JSON.parse(await ok("order", "--json")).payment.method, "card");
     writeFileSync(join(home, "production", "settings.json"), JSON.stringify({ ...state(home, "settings.json"), payment: { method: "wallet" } }));
     assert.match((await run("order", "--confirm")).err, /payment method changed since the quote/);
+    const old = state(home, "checkout.json");
+    delete old.payment; // a checkout saved before payment was recorded
+    writeFileSync(join(home, "production", "checkout.json"), JSON.stringify(old));
+    assert.match((await run("order", "--confirm")).err, /payment method changed since the quote|was made by an older version/);
     assert.equal(confirms(fake), 0);
   } finally {
     await fake.stop();
