@@ -10,7 +10,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (63 tests; line coverage 92%); see "Not yet tested" under Decisions |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (80 tests; line coverage 92%); see "Not yet tested" under Decisions |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
@@ -64,6 +64,7 @@ Do these on the computer that is signed in. A cloud session can't sign in.
    - `cartIdOf` and the order ID lookup in `src/cli.ts` also try several names; keep only the real ones once seen.
    - Copy the real shape into `src/testing/fakeChowdeck.ts`, then run `npm test`.
    - `cart show` and its estimate assume naira.
+   - `expires_at` must be a full timestamp with a time zone (as in `2026-12-22T17:03:00Z`) or the CLI refuses to order. If the real one differs, change `expiryMs` in `src/fields.ts` to match it.
    - Found in review on 2026-12-22, not fixed yet; fix each test-first:
      - `quoteTotal` falls through to another field when the preferred one is not a valid number: `{amounts: {payable: "820000", total: 700000}}` gives 700000 instead of failing closed. It also prefers `amounts.total` over a top-level `payable`.
      - `quote --tip` always converts the tip as naira, so for an XAF or XOF vendor `--tip 200` would send 100 times too much.

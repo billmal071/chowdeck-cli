@@ -20,7 +20,30 @@ export function pick(obj: unknown, ...paths: string[]): unknown {
   return undefined;
 }
 
-export const text = (v: unknown): string => (v === undefined || v === null ? "" : String(v));
+// Names and messages from Chowdeck are written by vendors and others. Printed as they are, an
+// escape sequence could hide or rewrite the price on screen, and a newline could fake a line.
+const REORDER = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const UNSAFE_IN_JSON = /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g;
+
+/** One line of text with nothing in it that a terminal would act on. */
+export const clean = (s: string): string => s.replace(REORDER, "").replace(CONTROL, " ");
+
+/** The same for text of several lines: its own line breaks stay. */
+export const cleanLines = (s: string): string => s.split("\n").map(clean).join("\n");
+
+/** JSON for the terminal: the same data, with those characters written as \\u escapes. */
+export const safeJson = (v: unknown): string =>
+  JSON.stringify(v, null, 2).replace(UNSAFE_IN_JSON, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+export const text = (v: unknown): string => (v === undefined || v === null ? "" : clean(String(v)));
+
+/** When a quote expires, in epoch milliseconds; null unless it is a full timestamp with a time zone. */
+export function expiryMs(v: unknown): number | null {
+  if (typeof v !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/.test(v)) return null;
+  const ms = Date.parse(v);
+  return Number.isNaN(ms) ? null : ms;
+}
 
 /** The first array among the paths (default: the payload's `data`). */
 export function list(obj: unknown, ...paths: string[]): Record<string, unknown>[] {

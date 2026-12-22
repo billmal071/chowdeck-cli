@@ -1,10 +1,11 @@
 // Stores the OAuth tokens. With a system keychain, tokens.json is AES-256-GCM encrypted and
 // only the key lives in the keychain. Without one, it is a plain file only the user can read.
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { systemKeychain, type Keychain } from "./keychain.js";
 import { writePrivate } from "./files.js";
+import { withLock } from "./lock.js";
 
 interface Sealed {
   sealed: 1;
@@ -36,6 +37,8 @@ export class Session {
       return JSON.parse(await readFile(this.file, "utf8"));
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      // A JSON error quotes the text around the fault, which here is part of a token.
+      if (e instanceof SyntaxError) throw new Error(`the saved sign-in (${this.file}) is damaged; run \`chowdeck login\` again`);
       throw e;
     }
   }
@@ -108,37 +111,6 @@ export class Session {
    */
   async locked<T>(fn: () => Promise<T>): Promise<T> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
-    const mine = `${process.pid} ${randomUUID()}`;
-    const deadline = Date.now() + 90_000;
-    for (;;) {
-      try {
-        const h = await open(this.lockFile, "wx", 0o600);
-        await h.writeFile(mine);
-        await h.close();
-        break;
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        if (await this.abandoned()) await rm(this.lockFile, { force: true });
-        else if (Date.now() > deadline) throw new Error(`another chowdeck command is still renewing the sign-in; if none is running, delete ${this.lockFile}`);
-        else await new Promise((r) => setTimeout(r, 50 + Math.random() * 100));
-      }
-    }
-    try {
-      return await fn();
-    } finally {
-      if ((await readFile(this.lockFile, "utf8").catch(() => "")) === mine) await rm(this.lockFile, { force: true });
-    }
-  }
-
-  /** True when the lock's owner is gone. */
-  private async abandoned(): Promise<boolean> {
-    try {
-      const pid = Number((await readFile(this.lockFile, "utf8")).split(" ")[0]);
-      if (!pid) return Date.now() - (await stat(this.lockFile)).mtimeMs > 5_000; // crashed before writing its pid
-      process.kill(pid, 0);
-      return false;
-    } catch (e) {
-      return (e as NodeJS.ErrnoException).code === "ESRCH";
-    }
+    return withLock(this.lockFile, "another chowdeck command is still renewing the sign-in", fn);
   }
 }

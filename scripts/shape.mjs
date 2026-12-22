@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 const NUMBERS = /price|amount|fee|total|payable|subtotal|discount|minimum|maximum|^min|^max|quantity|per_page/i;
-const WORDS = /^(currency|status|type|vendor_type|method|payment_method|state)$/;
+// Not "state": in an address that is where the user lives.
+const WORDS = /^(currency|status|type|vendor_type|method|payment_method)$/;
 
 function shape(values, key, indent) {
   const present = values.filter((v) => v !== undefined);
@@ -25,7 +26,9 @@ function shape(values, key, indent) {
 for (const file of process.argv.slice(2)) {
   let reply;
   try {
-    const text = readFileSync(file, "utf8");
+    // Windows PowerShell 5.1 writes `>` files as UTF-16 with a byte-order mark.
+    const bytes = readFileSync(file);
+    const text = bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.subarray(2).toString("utf16le") : bytes.toString("utf8").replace(/^\uFEFF/, "");
     if (!text.trim()) throw new Error("it is empty, so the chowdeck command that wrote it failed; fix that error and run it again");
     reply = JSON.parse(text);
   } catch (e) {

@@ -3,7 +3,7 @@
 // command-line arguments, which other processes can see.
 import { spawn } from "node:child_process";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 
 export interface Keychain {
   label: string;
@@ -21,6 +21,10 @@ export interface RunResult {
 export type Run = (cmd: string, args: string[], input?: string) => Promise<RunResult>;
 
 const SERVICE = "chowdeck-cli";
+
+/** A Windows program by its full path. Windows looks up a bare name in the current folder first,
+ * so a folder holding its own powershell.exe would otherwise have it run. */
+export const windowsTool = (...parts: string[]): string => win32.join(process.env.SystemRoot || "C:\\Windows", ...parts);
 
 const run: Run = (cmd, args, input = "") =>
   new Promise((resolve, reject) => {
@@ -85,7 +89,7 @@ function windows(dir: string, exec: Run): Keychain {
   const file = join(dir, "key.dpapi");
   const dpapi = async (body: string, input: string) => {
     const script = `$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Security; $s=[Console]::In.ReadToEnd().Trim(); ${body}`;
-    return check(await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], input), "Windows data protection").out.trim();
+    return check(await exec(windowsTool("System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", script], input), "Windows data protection").out.trim();
   };
   return {
     label: "Windows data protection (DPAPI)",

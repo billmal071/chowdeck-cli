@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import type { Env } from "./env.js";
+import { windowsTool } from "./keychain.js";
 import type { Store } from "./store.js";
 
 export const WANTED_SCOPES = [
@@ -53,15 +54,41 @@ async function getJson(url: string): Promise<Record<string, unknown>> {
   return (await res.json()) as Record<string, unknown>;
 }
 
+/** True when two URLs are the same address, however they were written. */
+export function sameUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return false;
+  }
+}
+
+/** https, or plain http to this computer only. */
+export function secureUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "https:" || (u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost"));
+  } catch {
+    return false;
+  }
+}
+
 /** Finds the authorization server for an MCP URL via its protected-resource metadata. */
 export async function discover(mcpUrl: string): Promise<{ resource: string; meta: AuthServerMetadata }> {
   const u = new URL(mcpUrl);
   const prm = await getJson(`${u.origin}/.well-known/oauth-protected-resource${u.pathname}`);
   const resource = String(prm.resource ?? mcpUrl);
+  // A server may only describe itself. Otherwise a look-alike could name Chowdeck's resource and
+  // sign-in server, and be handed a token that works on the real one.
+  if (!sameUrl(resource, mcpUrl)) throw new Error(`${u.origin} names a different resource (${resource}) from the one asked for (${mcpUrl})`);
   const servers = prm.authorization_servers as string[] | undefined;
   if (!servers?.[0]) throw new Error("the MCP server did not name an authorization server");
   const meta = (await getJson(`${servers[0].replace(/\/$/, "")}/.well-known/oauth-authorization-server`)) as unknown as AuthServerMetadata;
   if (!meta.authorization_endpoint || !meta.token_endpoint) throw new Error("authorization server metadata is incomplete");
+  if (!sameUrl(String(meta.issuer), servers[0])) throw new Error(`${servers[0]} names a different issuer (${String(meta.issuer)})`);
+  for (const endpoint of [meta.authorization_endpoint, meta.token_endpoint]) {
+    if (!secureUrl(endpoint)) throw new Error(`the sign-in address ${endpoint} must use https`);
+  }
   return { resource, meta };
 }
 
@@ -93,6 +120,7 @@ async function tokenRequest(tokenEndpoint: string, form: Record<string, string>)
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: new URLSearchParams(form).toString(),
+    redirect: "error", // a redirect would carry the code or refresh token to another address
     signal: AbortSignal.timeout(30_000),
   });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
@@ -147,8 +175,13 @@ export async function refreshTokens(t: Tokens): Promise<Tokens> {
   return toTokens(body, base, t.refresh_token);
 }
 
+/** The program that opens a URL in the user's browser. */
+export function browserCommand(platform: string = process.platform): string {
+  return platform === "darwin" ? "open" : platform === "win32" ? windowsTool("explorer.exe") : "xdg-open";
+}
+
 function openBrowser(url: string): void {
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer.exe" : "xdg-open";
+  const cmd = browserCommand();
   try {
     spawn(cmd, [url], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
   } catch {
@@ -188,18 +221,27 @@ export async function login(
 
   const code = await new Promise<string>((resolve, reject) => {
     const server = createServer((req, res) => {
-      const q = new URL(req.url ?? "/", redirectUri).searchParams;
-      if (!req.url?.startsWith("/callback")) {
-        res.writeHead(404).end();
+      // Other programs and web pages can reach this port. Only Chowdeck's answer to this
+      // sign-in, which carries its state, may end it; everything else is turned away.
+      res.setHeader("Connection", "close"); // or a kept-alive connection would outlive this sign-in
+      let u: URL;
+      try {
+        u = new URL(req.url ?? "/", redirectUri);
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
+      const q = u.searchParams;
+      if (u.pathname !== "/callback" || q.get("state") !== state) {
+        res.writeHead(u.pathname === "/callback" ? 400 : 404).end();
         return;
       }
       const fail = (why: string) => {
         res.writeHead(400, { "Content-Type": "text/html" }).end(page("Sign-in failed", why));
         finish(new Error(why));
       };
-      if (q.get("state") !== state) return fail("The sign-in response did not match this request.");
       const iss = q.get("iss");
-      if (iss && iss !== meta.issuer) return fail("The sign-in response came from an unexpected server.");
+      if (iss ? iss !== meta.issuer : meta.authorization_response_iss_parameter_supported) return fail("The sign-in response came from an unexpected server.");
       if (q.get("error")) return fail(`Chowdeck returned ${q.get("error")}${q.get("error_description") ? `: ${q.get("error_description")}` : ""}.`);
       const c = q.get("code");
       if (!c) return fail("No authorization code was returned.");
@@ -210,6 +252,7 @@ export async function login(
     function finish(err: Error | null, value?: string) {
       clearTimeout(timer);
       server.close();
+      server.closeIdleConnections();
       if (err) reject(err);
       else resolve(value!);
     }
@@ -227,15 +270,17 @@ export async function login(
 }
 
 /**
- * A valid access token, renewed when it is about to expire or when Chowdeck rejected it
+ * A valid access token for the server at `mcpUrl`, renewed when it is about to expire or when Chowdeck rejected it
  * (`rejected`). Renewal is locked, and re-reads the session first: another command may have
  * just renewed it, and its refresh token would no longer work.
  */
-export async function accessToken(store: Store, rejected?: string): Promise<string> {
+export async function accessToken(store: Store, mcpUrl: string, rejected?: string): Promise<string> {
   if (process.env.CHOWDECK_ACCESS_TOKEN) return process.env.CHOWDECK_ACCESS_TOKEN;
   const usable = async () => {
     const t = await store.session.load<Tokens>();
     if (!t) throw new Error("not signed in; run `chowdeck login`");
+    // A token goes only to the server it was issued for, whatever CHOWDECK_MCP_URL says.
+    if (!sameUrl(t.resource, mcpUrl)) throw new Error(`the saved sign-in is for ${t.resource}, not ${mcpUrl}; nothing was sent. Unset CHOWDECK_MCP_URL, or run \`chowdeck login\` to sign in to that server`);
     return { t, ok: t.access_token !== rejected && t.expires_at - Date.now() > 60_000 };
   };
   const now = await usable();

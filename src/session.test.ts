@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { systemKeychain, type Keychain, type Run } from "./keychain.js";
+import { withLock } from "./lock.js";
 import { Session } from "./session.js";
 
 const TOKENS = { access_token: "secret-access", refresh_token: "secret-refresh" };
@@ -109,14 +110,14 @@ test("each system's tool gets the secret on stdin, never as an argument", async 
   const off = process.env.CHOWDECK_KEYCHAIN;
   delete process.env.CHOWDECK_KEYCHAIN;
   try {
-    for (const [platform, tool] of [["darwin", "security"], ["linux", "secret-tool"], ["win32", "powershell.exe"]] as const) {
+    for (const [platform, tool] of [["darwin", /^security$/], ["linux", /^secret-tool$/], ["win32", /^[A-Za-z]:\\.*\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/]] as const) {
       const calls: { cmd: string; args: string[]; input?: string }[] = [];
       const exec: Run = async (cmd, args, input) => {
         calls.push({ cmd, args, input });
         return { code: 0, out: "sealed", err: "" };
       };
       await systemKeychain("acct", dir(), platform, exec)!.set("TOPSECRET");
-      assert.equal(calls[0]!.cmd, tool);
+      assert.match(calls[0]!.cmd, tool); // Windows: a full path, never a bare name
       assert.equal(calls[0]!.args.join(" ").includes("TOPSECRET"), false);
       assert.match(calls[0]!.input!, /TOPSECRET/);
     }
@@ -128,4 +129,41 @@ test("each system's tool gets the secret on stdin, never as an argument", async 
   } finally {
     if (off !== undefined) process.env.CHOWDECK_KEYCHAIN = off;
   }
+});
+
+test("a damaged sign-in file is reported without quoting what is in it", async () => {
+  const d = dir();
+  writeFileSync(join(d, "tokens.json"), '{"access_token":SECRETTOKEN-abcdef');
+  await assert.rejects(new Session(d, null).load(), (e: Error) => /damaged/.test(e.message) && !/SECRET/.test(e.message));
+});
+
+test("a waiter that saw a crashed owner's lock cannot remove the lock of whoever took over", async () => {
+  const file = join(dir(), "x.lock");
+  writeFileSync(file, "999999999 crashed");
+  let release!: () => void;
+  const paused = new Promise<void>((r) => (release = r));
+  let sawStale!: () => void;
+  const judged = new Promise<void>((r) => (sawStale = r));
+  let inside = 0;
+  let most = 0;
+  const work = async () => {
+    most = Math.max(most, ++inside);
+    await new Promise((r) => setTimeout(r, 300));
+    inside--;
+  };
+  // A judges the lock abandoned, then stalls before acting on it.
+  const a = withLock(file, "busy", work, {
+    judgedAbandoned: async () => {
+      sawStale();
+      await paused;
+    },
+  });
+  await judged;
+  // B takes over the abandoned lock and is working when A wakes up.
+  const b = withLock(file, "busy", async () => {
+    release();
+    await work();
+  });
+  await Promise.all([a, b]);
+  assert.equal(most, 1);
 });
