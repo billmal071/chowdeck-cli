@@ -4,6 +4,9 @@
 src/cli.ts       commands, safety checks, output (human or --json)
 src/mcp.ts       minimal MCP client: Streamable HTTP POST, JSON-RPC, one refresh-and-retry on 401
 src/oauth.ts     OAuth 2.0 + PKCE: discovery, loopback sign-in, code exchange, refresh with rotation
+src/session.ts   token storage: encryption, plain-file fallback, cross-process renewal lock
+src/keychain.ts  macOS Keychain, Linux Secret Service and Windows DPAPI, via system tools
+src/files.ts     atomic, user-only file writes
 src/env.ts       production / sandbox endpoints, client ID, redirect port
 src/store.ts     per-environment files under $CHOWDECK_HOME
 src/cart.ts      local cart: merging lines, wire format, zeroing removed lines, quote hash
@@ -26,6 +29,8 @@ docs/oauth/client.json        the OAuth Client ID Metadata Document, served by G
 - Public native client (`token_endpoint_auth_method: none`), identified by a Client ID Metadata Document at `https://chowdeck.godofshinobi.dev/oauth/client.json`. Chowdeck does not offer dynamic registration. The redirect is the loopback `http://127.0.0.1:53682/callback`.
 - The authorize request includes `resource` (the exact MCP URL), PKCE S256 and a random `state`. The callback checks `state`, and `iss` when present.
 - Access tokens last an hour and are refreshed a minute before expiry. Refresh tokens rotate (the new one is saved) and the chain ends 30 days after sign-in.
+- Tokens are encrypted in `tokens.json`; only the random 256-bit key is in the system keychain, so token size doesn't matter and a renewal replaces one file. The key goes to the system tool over stdin, never as an argument.
+- Refresh tokens work once, so renewal holds `tokens.lock` and re-reads the session first. A lock whose owner has died is removed.
 - `CHOWDECK_ACCESS_TOKEN` overrides the stored session (used by tests).
 
 ## Ordering flow and safety
@@ -49,4 +54,5 @@ There is no cancel command because Chowdeck's MCP server has no cancellation or 
 | `CHOWDECK_CLIENT_ID` | override the OAuth client ID (a client metadata document URL) |
 | `CHOWDECK_REDIRECT_PORT` | loopback callback port (default 53682; must be listed in the client document) |
 | `CHOWDECK_ACCESS_TOKEN` | use this token instead of the stored session |
+| `CHOWDECK_KEYCHAIN` | `off` stores the sign-in in a plain user-only file instead of using the system keychain |
 | `CHOWDECK_TIMEOUT_MS` | request timeout (default 30000) |

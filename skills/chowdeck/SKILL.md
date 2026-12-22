@@ -23,6 +23,7 @@ The CLI talks to Chowdeck's official MCP server. Always pass `--json` and read t
 
 ## Rules
 
+- Never open, print, copy or move anything in the CLI's data folder (`~/.config/chowdeck`, or `$CHOWDECK_HOME`), read its key from the system keychain, or read `CHOWDECK_ACCESS_TOKEN`. They give access to the user's Chowdeck account and payment methods. Use only `chowdeck` commands, never Chowdeck's server directly.
 - Never run `order --confirm` without the user's approval of that exact quote in this conversation.
 - If `order --confirm` reports that the outcome is unknown (no reply, timeout), do not run it again. Tell the user to check the Chowdeck app or `chowdeck history`; the CLI blocks further orders until they clear the cart.
 - Never raise the spend limit (`config --max-spend`) unless the user asks. If a quote is over it, tell them.

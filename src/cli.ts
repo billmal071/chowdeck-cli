@@ -78,7 +78,7 @@ async function main(argv: string[]): Promise<void> {
 
   const env = resolveEnv(!!v.sandbox);
   const store = new Store(env.name);
-  const api = new McpClient(env.mcpUrl, (force) => accessToken(store, force), Number(process.env.CHOWDECK_TIMEOUT_MS) || 30_000);
+  const api = new McpClient(env.mcpUrl, (rejected) => accessToken(store, rejected), Number(process.env.CHOWDECK_TIMEOUT_MS) || 30_000);
   const out = (data: unknown, human: string) => console.log(v.json ? JSON.stringify(data, null, 2) : human);
 
   const settings = await store.settings();
@@ -110,11 +110,11 @@ async function main(argv: string[]): Promise<void> {
     }
 
     case "logout":
-      await store.clearTokens();
+      await store.session.locked(() => store.session.clear());
       return out({ environment: env.name, signed_in: false }, `signed out of Chowdeck (${env.name}) on this computer`);
 
     case "whoami": {
-      const t = await store.tokens<Tokens>();
+      const t = await store.session.load<Tokens>();
       const info = t
         ? {
             environment: env.name,
@@ -122,9 +122,10 @@ async function main(argv: string[]): Promise<void> {
             scope: t.scope ?? null,
             access_expires: new Date(t.expires_at).toISOString(),
             session_ends_by: new Date(t.issued_at + 30 * 86_400_000).toISOString(),
+            storage: await store.session.describe(),
           }
         : { environment: env.name, signed_in: false };
-      return out(info, t ? `signed in (${env.name}); session ends by ${info.session_ends_by}${t.scope ? `\nscopes: ${t.scope}` : ""}` : `not signed in (${env.name}); run \`chowdeck login\``);
+      return out(info, t ? `signed in (${env.name}); session ends by ${info.session_ends_by}\nstored: ${info.storage}${t.scope ? `\nscopes: ${t.scope}` : ""}` : `not signed in (${env.name}); run \`chowdeck login\``);
     }
 
     case "config": {

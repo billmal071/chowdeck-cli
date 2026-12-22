@@ -25,6 +25,7 @@ Add `--sandbox` (or `CHOWDECK_ENV=sandbox`) to use Chowdeck's test environment, 
 - A confirmation that gets no reply is never retried, and further orders are blocked until you have checked what happened.
 - Every confirmation attempt and result is logged to `orders.jsonl`.
 - Sign-in uses OAuth with PKCE on Chowdeck's own page; the CLI never sees your password or OTP.
+- The saved sign-in is encrypted, with its key in your system's keychain where there is one (see [`docs/INSTALL.md`](docs/INSTALL.md#how-your-sign-in-is-stored)).
 
 ## Docs
 

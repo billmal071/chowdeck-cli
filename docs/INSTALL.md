@@ -52,4 +52,13 @@ Try it in the sandbox first: `export CHOWDECK_ENV=sandbox`.
 
 ## Where data lives
 
-`~/.config/chowdeck/<production|sandbox>/` (or `$CHOWDECK_HOME`): `tokens.json` (your session), `settings.json`, `cart.json`, `checkout.json` (the last prepared quote) and `orders.jsonl` (order log). Keep the folder private. To remove everything: `npm uninstall -g chowdeck-cli`, delete that folder and `~/.claude/skills/chowdeck`.
+`~/.config/chowdeck/<production|sandbox>/` (or `$CHOWDECK_HOME`): `tokens.json` (your sign-in, see below), `settings.json`, `cart.json`, `checkout.json` (the last prepared quote) and `orders.jsonl` (order log). Keep the folder private. To remove everything: run `chowdeck logout`, then `npm uninstall -g chowdeck-cli`, delete that folder and `~/.claude/skills/chowdeck`.
+
+## How your sign-in is stored
+
+You sign in once and stay signed in for up to 30 days, Chowdeck's limit. `chowdeck whoami` shows how the sign-in is stored.
+
+- **With a system keychain**, `tokens.json` is encrypted (AES-256-GCM) and its key is kept by the macOS Keychain, Linux Secret Service (needs `secret-tool`, package `libsecret-tools` or `libsecret`) or Windows data protection (DPAPI). A copied file or backup is useless without your login.
+- **Without one** (servers, containers, some WSL setups), it is a plain file only your user account can read, and `chowdeck login` warns you. `CHOWDECK_KEYCHAIN=off` forces this.
+
+This does not protect against a malicious program running as you, which can ask the keychain for the key just as the CLI does. Keep your wallet balance low, or don't save a card, if that worries you. `chowdeck logout` deletes the sign-in from this computer; Chowdeck documents no way to end it on their side.

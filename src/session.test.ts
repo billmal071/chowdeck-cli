@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { systemKeychain, type Keychain, type Run } from "./keychain.js";
+import { Session } from "./session.js";
+
+const TOKENS = { access_token: "secret-access", refresh_token: "secret-refresh" };
+const dir = () => mkdtempSync(join(tmpdir(), "chowdeck-session-"));
+
+function memoryKeychain(): Keychain & { value: string | null; locked: boolean } {
+  return {
+    label: "test keychain",
+    value: null,
+    locked: false,
+    async get() {
+      if (this.locked) throw new Error("locked");
+      return this.value;
+    },
+    async set(v) {
+      if (this.locked) throw new Error("locked");
+      this.value = v;
+    },
+    async remove() {
+      this.value = null;
+    },
+  };
+}
+
+test("with a keychain the file is encrypted and another process can read it back", async () => {
+  const d = dir();
+  const k = memoryKeychain();
+  assert.equal(await new Session(d, k).save(TOKENS), null);
+  const file = readFileSync(join(d, "tokens.json"), "utf8");
+  assert.doesNotMatch(file, /secret-/);
+  assert.equal(file.includes(k.value!), false, "the key is not in the file");
+  assert.deepEqual(await new Session(d, k).load(), TOKENS);
+  assert.match(await new Session(d, k).describe(), /encrypted, key in test keychain/);
+});
+
+test("a tampered file, a lost key or a locked keychain gives a clear error", async () => {
+  const d = dir();
+  const k = memoryKeychain();
+  await new Session(d, k).save(TOKENS);
+  k.locked = true;
+  await assert.rejects(new Session(d, k).load(), /can't unlock the saved sign-in: locked/);
+  k.locked = false;
+  const file = join(d, "tokens.json");
+  const good = readFileSync(file, "utf8");
+  const x = JSON.parse(good) as { data: string };
+  writeFileSync(file, JSON.stringify({ ...x, data: Buffer.from("tampered").toString("base64") }));
+  await assert.rejects(new Session(d, k).load(), /can't unlock/);
+  writeFileSync(file, good);
+  k.value = null;
+  await assert.rejects(new Session(d, k).load(), /not in the system keychain/);
+});
+
+test("a renewal keeps encrypting even if the keychain locks part-way", async () => {
+  const d = dir();
+  const k = memoryKeychain();
+  await new Session(d, k).save(TOKENS);
+  const s = new Session(d, k);
+  await s.load();
+  k.locked = true;
+  assert.equal(await s.save({ ...TOKENS, access_token: "secret-new" }), null);
+  assert.doesNotMatch(readFileSync(join(d, "tokens.json"), "utf8"), /secret-/);
+});
+
+test("without a keychain it falls back to a private file and says why; a later save upgrades it", async () => {
+  const d = dir();
+  assert.match((await new Session(d, null).save(TOKENS))!, /no system keychain|CHOWDECK_KEYCHAIN is off/);
+  if (process.platform !== "win32") assert.equal(statSync(join(d, "tokens.json")).mode & 0o777, 0o600);
+  const s = new Session(d, memoryKeychain());
+  assert.deepEqual(await s.load(), TOKENS);
+  await s.save(TOKENS);
+  assert.doesNotMatch(readFileSync(join(d, "tokens.json"), "utf8"), /secret-/);
+});
+
+test("logout removes the file and its key", async () => {
+  const d = dir();
+  const k = memoryKeychain();
+  const s = new Session(d, k);
+  await s.save(TOKENS);
+  await s.clear();
+  assert.equal(k.value, null);
+  assert.equal(await s.load(), null);
+});
+
+test("the lock runs one at a time and recovers from a crashed owner", async () => {
+  const d = dir();
+  let inside = 0;
+  let most = 0;
+  await Promise.all(
+    Array.from({ length: 6 }, () =>
+      new Session(d, null).locked(async () => {
+        most = Math.max(most, ++inside);
+        await new Promise((r) => setTimeout(r, 10));
+        inside--;
+      }),
+    ),
+  );
+  assert.equal(most, 1);
+  writeFileSync(join(d, "tokens.lock"), "999999999 crashed");
+  assert.equal(await new Session(d, null).locked(async () => "ok"), "ok");
+});
+
+test("each system's tool gets the secret on stdin, never as an argument", async () => {
+  const off = process.env.CHOWDECK_KEYCHAIN;
+  delete process.env.CHOWDECK_KEYCHAIN;
+  try {
+    for (const [platform, tool] of [["darwin", "security"], ["linux", "secret-tool"], ["win32", "powershell.exe"]] as const) {
+      const calls: { cmd: string; args: string[]; input?: string }[] = [];
+      const exec: Run = async (cmd, args, input) => {
+        calls.push({ cmd, args, input });
+        return { code: 0, out: "sealed", err: "" };
+      };
+      await systemKeychain("acct", dir(), platform, exec)!.set("TOPSECRET");
+      assert.equal(calls[0]!.cmd, tool);
+      assert.equal(calls[0]!.args.join(" ").includes("TOPSECRET"), false);
+      assert.match(calls[0]!.input!, /TOPSECRET/);
+    }
+    const missing = (code: number): Run => async () => ({ code, out: "", err: "" });
+    assert.equal(await systemKeychain("a", dir(), "darwin", missing(44))!.get(), null);
+    assert.equal(await systemKeychain("a", dir(), "linux", missing(1))!.get(), null);
+    assert.equal(await systemKeychain("a", dir(), "win32", missing(1))!.get(), null);
+    await assert.rejects(systemKeychain("a", dir(), "darwin", missing(51))!.get(), /macOS Keychain failed/);
+  } finally {
+    if (off !== undefined) process.env.CHOWDECK_KEYCHAIN = off;
+  }
+});

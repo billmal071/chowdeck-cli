@@ -10,11 +10,13 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (27 tests) |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (35 tests) |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
 | Live test against Chowdeck | **Not done yet**: needs the user to sign in (sandbox first) on their own machine |
+| Saved sign-in | Encrypted with the key in the system keychain; verified with a real Linux keyring. macOS and Windows code is tested only with stand-ins for the system tools |
+| Sandbox | Registration is disabled; Chowdeck must provision an account (asked for on 2026-12-22 if the user sent the request). Until then use production for browsing and quotes only, with `config --max-spend 1` |
 | Cancel orders | Not possible: the MCP server has no cancellation tool |
 
 ## Key findings (2026-12-22)

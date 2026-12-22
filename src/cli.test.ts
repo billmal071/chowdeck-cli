@@ -17,7 +17,7 @@ async function setup(opts: FakeOptions = {}) {
       execFile(
         process.execPath,
         [CLI, ...args],
-        { env: { ...process.env, CHOWDECK_HOME: home, CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_ACCESS_TOKEN: process.env.CHOWDECK_TEST_NO_TOKEN ? "" : "at1", CHOWDECK_TIMEOUT_MS: "1500" } },
+        { env: { ...process.env, CHOWDECK_HOME: home, CHOWDECK_KEYCHAIN: "off", CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_ACCESS_TOKEN: process.env.CHOWDECK_TEST_NO_TOKEN ? "" : "at1", CHOWDECK_TIMEOUT_MS: "1500" } },
         (err, out, errOut) => resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out, err: errOut }),
       );
     });

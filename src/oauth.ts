@@ -221,17 +221,32 @@ export async function login(
   });
 
   const tokens = await exchangeCode(meta, { clientId: env.clientId, redirectUri, code, verifier, resource });
-  await store.saveTokens(tokens);
+  const plain = await store.session.locked(() => store.session.save(tokens));
+  if (plain) console.error(`warning: the sign-in is saved unencrypted, readable only by your user account (${plain})`);
   return tokens;
 }
 
-/** A valid access token, refreshing (and saving the rotated refresh token) when it is about to expire. */
-export async function accessToken(store: Store, force = false): Promise<string> {
+/**
+ * A valid access token, renewed when it is about to expire or when Chowdeck rejected it
+ * (`rejected`). Renewal is locked, and re-reads the session first: another command may have
+ * just renewed it, and its refresh token would no longer work.
+ */
+export async function accessToken(store: Store, rejected?: string): Promise<string> {
   if (process.env.CHOWDECK_ACCESS_TOKEN) return process.env.CHOWDECK_ACCESS_TOKEN;
-  const t = await store.tokens<Tokens>();
-  if (!t) throw new Error("not signed in; run `chowdeck login`");
-  if (!force && t.expires_at - Date.now() > 60_000) return t.access_token;
-  const next = await refreshTokens(t);
-  await store.saveTokens(next);
-  return next.access_token;
+  const usable = async () => {
+    const t = await store.session.load<Tokens>();
+    if (!t) throw new Error("not signed in; run `chowdeck login`");
+    return { t, ok: t.access_token !== rejected && t.expires_at - Date.now() > 60_000 };
+  };
+  const now = await usable();
+  if (now.ok) return now.t.access_token;
+  return store.session.locked(async () => {
+    const { t, ok } = await usable();
+    if (ok) return t.access_token;
+    const next = await refreshTokens(t).catch((e: Error) => {
+      throw /invalid_grant/.test(e.message) ? new Error("the sign-in has ended; run `chowdeck login` again") : e;
+    });
+    await store.session.save(next);
+    return next.access_token;
+  });
 }

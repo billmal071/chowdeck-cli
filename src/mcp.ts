@@ -24,7 +24,8 @@ export interface ToolInfo {
   inputSchema?: unknown;
 }
 
-type TokenSource = (forceRefresh: boolean) => Promise<string>;
+/** Returns a token; `rejected` is one the server just refused. */
+type TokenSource = (rejected?: string) => Promise<string>;
 
 export class McpClient {
   private nextId = 1;
@@ -37,8 +38,8 @@ export class McpClient {
     private readonly timeoutMs = 30_000,
   ) {}
 
-  private async post(body: Record<string, unknown>, retried = false): Promise<Response> {
-    const bearer = await this.token(retried); // outside the try: "not signed in" is not a network failure
+  private async post(body: Record<string, unknown>, rejected?: string): Promise<Response> {
+    const bearer = await this.token(rejected); // outside the try: "not signed in" is not a network failure
     let res: Response;
     try {
       res = await fetch(this.url, {
@@ -56,7 +57,7 @@ export class McpClient {
       throw new ChowdeckError(`no response from Chowdeck (${(e as Error).message})`, undefined, undefined, true);
     }
     // A 401 is refused before the request is processed, so one retry with a fresh token is safe.
-    if (res.status === 401 && !retried) return this.post(body, true);
+    if (res.status === 401 && rejected === undefined) return this.post(body, bearer);
     if (res.status === 401) throw new ChowdeckError("Chowdeck rejected the session; run `chowdeck login` again");
     if (res.status === 403) throw new ChowdeckError("this sign-in is not allowed to do that (missing scope?); run `chowdeck login` again");
     if (res.status === 429) {

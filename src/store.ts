@@ -1,9 +1,11 @@
 // Local state under $CHOWDECK_HOME (default ~/.config/chowdeck), one folder per environment.
-// tokens.json holds the OAuth session: keep this folder private.
-import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+// The OAuth session is kept by session.ts in the same folder.
+import { appendFile, chmod, mkdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { EnvName } from "./env.js";
+import { writePrivate } from "./files.js";
+import { Session } from "./session.js";
 
 export const root = process.env.CHOWDECK_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "chowdeck");
 
@@ -54,8 +56,10 @@ export interface PendingCheckout {
 
 export class Store {
   readonly dir: string;
+  readonly session: Session;
   constructor(env: EnvName) {
     this.dir = join(root, env);
+    this.session = new Session(this.dir);
   }
 
   private async read<T>(name: string, fallback: T): Promise<T> {
@@ -69,7 +73,8 @@ export class Store {
 
   private async write(name: string, value: unknown): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
-    await writeFile(join(this.dir, name), JSON.stringify(value, null, 2), { mode: 0o600 });
+    await chmod(this.dir, 0o700); // in case the folder already existed with looser permissions
+    await writePrivate(join(this.dir, name), JSON.stringify(value, null, 2));
   }
 
   settings = () =>
@@ -90,13 +95,6 @@ export class Store {
   };
   saveCheckout = (c: PendingCheckout) => this.write("checkout.json", c);
   clearCheckout = () => rm(join(this.dir, "checkout.json"), { force: true });
-
-  tokens = async <T>(): Promise<T | null> => {
-    const t = await this.read<Record<string, unknown>>("tokens.json", {});
-    return Object.keys(t).length ? (t as T) : null;
-  };
-  saveTokens = (t: unknown) => this.write("tokens.json", t);
-  clearTokens = () => rm(join(this.dir, "tokens.json"), { force: true });
 
   /** Append-only log of every order attempt and result. */
   async log(entry: Record<string, unknown>): Promise<void> {
