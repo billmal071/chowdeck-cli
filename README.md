@@ -71,7 +71,7 @@ chowdeck status ORDER_ID
 
 | Command | What it does |
 |---|---|
-| `login`, `logout`, `whoami` | Manage your sign-in |
+| `login`, `logout`, `whoami` | Manage your sign-in. `logout` removes it from this computer; Chowdeck offers no way to end it early on its side |
 | `address list \| use \| search \| add` | Choose or save a delivery address |
 | `search`, `menu`, `item` | Find vendors (`--type`), products (`--products`) and item options |
 | `cart add \| show \| remove \| clear \| note` | Build the cart, one vendor at a time |

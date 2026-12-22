@@ -154,7 +154,8 @@ async function main(argv: string[]): Promise<void> {
 
   const env = resolveEnv(!!v.sandbox);
   const store = new Store(env.name);
-  const api = new McpClient(env.mcpUrl, (rejected) => accessToken(store, env.mcpUrl, rejected), Number(process.env.CHOWDECK_TIMEOUT_MS) || 30_000);
+  const timeoutMs = Number(process.env.CHOWDECK_TIMEOUT_MS) || 30_000;
+  const api = new McpClient(env.mcpUrl, (rejected) => accessToken(store, env.mcpUrl, rejected), timeoutMs);
   const out = (data: unknown, human: string) => console.log(v.json ? safeJson(data) : cleanLines(human));
 
   const settings = await store.settings();
@@ -206,9 +207,18 @@ async function main(argv: string[]): Promise<void> {
       return out({ environment: env.name, scope: t.scope }, `signed in to Chowdeck (${env.name})${t.scope ? `\nscopes: ${t.scope}` : ""}`);
     }
 
-    case "logout":
-      await store.session.locked(() => store.session.clear());
-      return out({ environment: env.name, signed_in: false }, `signed out of Chowdeck (${env.name}) on this computer`);
+    case "logout": {
+      const had = await store.session.locked(async () => {
+        const saved = (await store.session.load<Tokens>().catch(() => "damaged")) !== null;
+        await store.session.clear();
+        return saved;
+      });
+      // Chowdeck's sign-in server names no revocation endpoint, so the tokens can only be forgotten here.
+      return out(
+        { environment: env.name, signed_in: false, revoked: false },
+        `signed out of Chowdeck (${env.name}) on this computer${had ? "\nChowdeck gives apps no way to end a sign-in early: the removed sign-in is gone from this computer, and expires at Chowdeck on its own (within 30 days of signing in)." : ""}`,
+      );
+    }
 
     case "whoami": {
       const t = await store.session.load<Tokens>();
@@ -535,8 +545,9 @@ async function main(argv: string[]): Promise<void> {
         const pending = await store.lockCheckout(async () => {
           const was = await store.checkout();
           // While the command that is confirming is still running, its answer is still coming.
-          // After two minutes the process number may belong to something else, so it no longer counts.
-          if (was?.state === "confirming" && was.confirming_pid && alive(was.confirming_pid) && Math.abs(Date.now() - Date.parse(was.confirming_at ?? "")) < 120_000) {
+          // After two minutes (or the time a request may take, if longer) the process number may belong to
+          // something else, so it no longer counts. The time is counted from when the confirmation was sent.
+          if (was?.state === "confirming" && was.confirming_pid && alive(was.confirming_pid) && Math.abs(Date.now() - Date.parse(was.confirming_at ?? "")) < Math.max(120_000, timeoutMs + 30_000)) {
             throw new Error("another chowdeck command is still confirming an order; wait for it to finish, then look at its result before clearing the cart");
           }
           const now = await store.cart();
@@ -588,7 +599,12 @@ async function main(argv: string[]): Promise<void> {
     throw new Error("usage: chowdeck pay options | use wallet | use card PAYMENT_METHOD_ID");
   }
 
-  async function quoteCommand(): Promise<void> {
+  /** One quote at a time: a second one would send its cart while the first is still being priced. */
+  function quoteCommand(): Promise<void> {
+    return store.lockQuote(quoteNow);
+  }
+
+  async function quoteNow(): Promise<void> {
     const addressId = needAddress();
     const cart = await store.cart();
     if (!cart.items.length || cart.vendor_id === null) throw new Error("the cart is empty");
@@ -626,10 +642,11 @@ async function main(argv: string[]): Promise<void> {
 
     // Refuse unless Chowdeck's cart holds exactly what was sent: it may have items added in the
     // app. If its lines can't be found or read, that can't be shown, so refuse then too.
-    const linesAt = ["data.items", "data.cart_items", "data.cart.items"].find((path) => Array.isArray(get(synced, path)));
-    if (!linesAt) throw new ChowdeckError("could not find the item lines in Chowdeck's cart reply, so it can't be checked against this cart; rerun with --json and report it", undefined, synced);
-    const serverLines = list(synced, linesAt);
-    const mismatch = cartMismatch(cart, serverLines); // every line: it refuses kinds that were not sent
+    const linesAt = ["data.items", "data.cart_items", "data.cart.items"].filter((path) => Array.isArray(get(synced, path)));
+    if (!linesAt.length) throw new ChowdeckError("could not find the item lines in Chowdeck's cart reply, so it can't be checked against this cart; rerun with --json and report it", undefined, synced);
+    const serverLines = list(synced, linesAt[0]!);
+    // Every line of every list found: it refuses kinds that were not sent.
+    const mismatch = linesAt.map((path) => cartMismatch(cart, list(synced, path))).find((m) => m !== null);
     if (mismatch) {
       throw new ChowdeckError(
         `Chowdeck's cart for this vendor does not match this cart (${mismatch}). If items were added in the Chowdeck app, remove them there and quote again; otherwise rerun with --json and report it`,
@@ -714,8 +731,11 @@ async function main(argv: string[]): Promise<void> {
             .map(([k, x]) => `  ${clean(k).replace(/_/g, " ")}: ${formatMoney(x as number, currency)}`)
         : [];
     const cap = capMinor(currency);
+    // Packaging is Chowdeck's to add, so it is not compared with the cart; say that it is there.
+    const packaging = serverLines.filter((l) => get(l, "type") === "container" && get(l, "quantity") !== 0).length;
     const lines = [
       ...amountLines,
+      packaging ? `packaging added by Chowdeck: ${packaging} line${packaging === 1 ? "" : "s"} (its cost is in the total)` : "",
       total ? `to pay: ${formatMoney(total.minor, currency)} (from quote.${total.key})` : "to pay: not identified in the quote; ordering is disabled. Rerun with --json and report the quote.",
       `deliver to: ${settings.address_label || text(addressId)}`,
       `pay with: ${paying(settings.payment)}`,
@@ -723,7 +743,7 @@ async function main(argv: string[]): Promise<void> {
       total && total.minor > cap ? `over your max spend of ${formatMoney(cap, currency)}: raise it with \`chowdeck config --max-spend\` only if you mean to` : "",
       "Nothing has been ordered or paid. Run `chowdeck order` to review, then `chowdeck order --confirm` to place it.",
     ].filter(Boolean);
-    return out({ checkout: pending, response: p }, lines.join("\n"));
+    return out({ checkout: pending, packaging_lines: packaging, response: p }, lines.join("\n"));
   }
 
   async function orderCommand(): Promise<void> {
@@ -795,9 +815,36 @@ async function main(argv: string[]): Promise<void> {
         logged = false;
         console.error(`warning: could not write the order log (${clean(e.message)}), so \`chowdeck history\` will not show this attempt's result`);
       });
-    await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
+    /** Before anything is sent: puts the checkout back as it was, if it is still this command's. */
+    const unmark = () =>
+      store.lockCheckout(async () => {
+        const now = await store.checkout();
+        if (now?.checkout_id === pending.checkout_id && now.state === "confirming" && now.confirming_pid === process.pid) await store.saveCheckout(pending);
+      });
+    try {
+      await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
+    } catch (e) {
+      await unmark();
+      throw new Error(`could not write the order log (${clean((e as Error).message)}), and an order is not placed without a record of the attempt; nothing was ordered`);
+    }
     let p: Record<string, unknown>;
     try {
+      // Sign in and greet the server first: either can take minutes (another command may hold the
+      // sign-in lock), and `cart clear` stops waiting for this command two minutes after the mark.
+      await api.connect("confirm_checkout");
+      // So look again, and count the wait from now: the confirmation is sent next.
+      await store
+        .lockCheckout(async () => {
+          const now = await store.checkout();
+          if (now?.checkout_id !== pending.checkout_id || now.state !== "confirming" || now.confirming_pid !== process.pid) {
+            throw new ChowdeckError("the checkout was cleared or changed before the confirmation was sent; nothing was ordered", "confirm_checkout");
+          }
+          assertFresh();
+          await store.saveCheckout({ ...now, confirming_at: new Date().toISOString() });
+        })
+        .catch((e: Error) => {
+          throw e instanceof ChowdeckError ? e : new ChowdeckError(e.message, "confirm_checkout"); // nothing was sent
+        });
       p = await api.call("confirm_checkout", { checkout_id: pending.checkout_id, fingerprint: pending.fingerprint, confirmed: true });
       // An order counts as placed only when Chowdeck says so. A reply that is neither a refusal
       // nor a success is as unknown as no reply.

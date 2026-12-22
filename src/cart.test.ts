@@ -84,3 +84,16 @@ test("Chowdeck's cart must hold the same items, choices and quantities, and noth
   // A reply that lists no choices at all can only be compared by item and quantity.
   assert.equal(cartMismatch(cart, [{ item_id: 301, type: "menu", quantity: 1 }, water]), null);
 });
+
+test("packs are compared when Chowdeck's cart lists them", () => {
+  const cart: Cart = { vendor_id: 501, items: [{ item_id: 301, quantity: 1, pack_reference: "A" }, { item_id: 301, quantity: 2, pack_reference: "B" }], synced: [] };
+  const a = { item_id: 301, type: "menu", quantity: 1, pack_reference: "A" };
+  const b = { item_id: 301, type: "menu", quantity: 2, pack_reference: "B" };
+  assert.equal(cartMismatch(cart, [a, b]), null);
+  assert.match(cartMismatch(cart, [{ ...a, quantity: 2 }, { ...b, quantity: 1 }])!, /item 301 in pack A: 1 here, 2 on Chowdeck/);
+  // A reply that names no packs can only be compared by item and quantity.
+  assert.equal(cartMismatch(cart, [{ item_id: 301, type: "menu", quantity: 3 }]), null);
+  // Packs are Chowdeck's to name when this cart uses none.
+  const plain: Cart = { vendor_id: 501, items: [{ item_id: 301, quantity: 3 }], synced: [] };
+  assert.equal(cartMismatch(plain, [{ item_id: 301, type: "menu", quantity: 3, pack_reference: "auto-1" }]), null);
+});

@@ -282,7 +282,9 @@ test("logout removes the saved sign-in, and whoami reports it before and after",
     assert.equal(before.session_ends_by, new Date(now + 30 * 86_400_000).toISOString());
     assert.match(await ok("whoami"), /signed in \(production\); session ends by .*\nstored: .*\nscopes: catalog:read/);
 
-    assert.match(await ok("logout"), /signed out of Chowdeck \(production\)/);
+    const bye = await ok("logout");
+    assert.match(bye, /signed out of Chowdeck \(production\)/);
+    assert.match(bye, /Chowdeck gives apps no way to end a sign-in early/);
     assert.equal(existsSync(join(dir, "tokens.json")), false);
     assert.deepEqual(JSON.parse(await ok("whoami", "--json")), { environment: "production", signed_in: false });
     assert.equal(fake.calls.length, 0);
@@ -298,7 +300,9 @@ test("whoami and logout work without a session and never call Chowdeck", async (
     process.env.CHOWDECK_TEST_NO_TOKEN = "1";
     assert.match(await ok("whoami"), /not signed in \(production\); run `chowdeck login`/);
     assert.deepEqual(JSON.parse(await ok("whoami", "--json")), { environment: "production", signed_in: false });
-    assert.match(await ok("logout"), /signed out of Chowdeck \(production\) on this computer/);
+    const none = await ok("logout");
+    assert.match(none, /signed out of Chowdeck \(production\) on this computer/);
+    assert.doesNotMatch(none, /end a sign-in early/, "there was no sign-in to speak of");
     assert.equal(fake.calls.length, 0);
   } finally {
     delete process.env.CHOWDECK_TEST_NO_TOKEN;
@@ -515,6 +519,11 @@ test("an empty CHOWDECK_HOME or XDG_CONFIG_HOME does not put state in the curren
 const state = (home: string, file: string) => JSON.parse(readFileSync(join(home, "production", file), "utf8"));
 const confirms = (fake: FakeChowdeck) => fake.calls.filter((c) => c.name === "confirm_checkout").length;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Waits until the fake has received this many calls of a tool. */
+async function called(fake: FakeChowdeck, name: string, times = 1): Promise<void> {
+  for (let n = 0; n < 600 && fake.calls.filter((c) => c.name === name).length < times; n++) await sleep(10);
+  assert.ok(fake.calls.filter((c) => c.name === name).length >= times, `${name} was not called ${times} time(s)`);
+}
 
 test("an option or argument that the command does not take is refused, not ignored", async () => {
   const { fake, run, ok } = await filledCart();
@@ -545,7 +554,7 @@ test("a quote that finishes after a confirmation went wrong cannot hide the unkn
     await ok("quote");
     const before = state(home, "checkout.json");
     const slow = run("quote");
-    await sleep(450); // the second quote is now waiting for prepare_checkout
+    await called(fake, "prepare_checkout", 2); // the second quote is now waiting for its reply
     writeFileSync(join(home, "production", "checkout.json"), JSON.stringify({ ...before, state: "unknown" }));
     assert.match((await slow).err, /unknown outcome/);
     assert.equal(state(home, "checkout.json").state, "unknown");
@@ -704,7 +713,7 @@ test("a setting changed while another command is working is not undone", async (
   const { fake, run, ok } = await setup({ addressDelayMs: 900 });
   try {
     const slow = run("address", "use", "11");
-    await sleep(450);
+    await called(fake, "get_saved_addresses");
     await ok("config", "--max-spend", "7");
     assert.equal((await slow).code, 0);
     const config = JSON.parse(await ok("config", "--json"));
@@ -816,7 +825,7 @@ test("a payment method changed while a quote is being prepared is not undone by 
   try {
     await ok("pay", "use", "card", "77");
     const slow = run("quote");
-    await sleep(450);
+    await called(fake, "prepare_checkout");
     await ok("pay", "use", "wallet");
     const r = await slow;
     assert.equal(r.code, 1);
@@ -869,7 +878,7 @@ test("an order's result is logged but never written over a checkout that is no l
   try {
     await ok("quote");
     const ordering = run("order", "--confirm");
-    await until(home, "confirming");
+    await sent(fake);
     // Stand in for a later order that has taken over the cart and checkout.
     const later = { ...state(home, "checkout.json"), checkout_id: "chk-later" };
     writeFileSync(join(home, "production", "checkout.json"), JSON.stringify(later));
@@ -1047,5 +1056,93 @@ test("an order with no order id does not point to a log that could not be writte
     assert.doesNotMatch(r.out, /chowdeck history/);
   } finally {
     await fake.stop();
+  }
+});
+
+test("a cart cleared before the confirmation is sent stops the order, and once sent the wait starts afresh", async () => {
+  const aged = (home: string) => {
+    const file = join(home, "production", "checkout.json");
+    // Stand in for a command that has waited more than two minutes to send (sign-in lock, slow network).
+    writeFileSync(file, JSON.stringify({ ...state(home, "checkout.json"), confirming_at: new Date(Date.now() - 600_000).toISOString() }));
+  };
+  const cleared = await filledCart({ initDelayMs: 700 });
+  try {
+    await cleared.ok("quote");
+    const ordering = cleared.run("order", "--confirm");
+    await until(cleared.home, "confirming");
+    aged(cleared.home);
+    await cleared.ok("cart", "clear");
+    const r = await ordering;
+    assert.equal(r.code, 1);
+    assert.match(r.err, /cleared or changed before the confirmation was sent; nothing was ordered/);
+    assert.equal(confirms(cleared.fake), 0);
+  } finally {
+    await cleared.fake.stop();
+  }
+  const kept = await filledCart({ initDelayMs: 700, confirmDelayMs: 700 });
+  try {
+    await kept.ok("quote");
+    const ordering = kept.run("order", "--confirm");
+    await until(kept.home, "confirming");
+    aged(kept.home);
+    await sent(kept.fake);
+    assert.match((await kept.run("cart", "clear")).err, /is still confirming an order/);
+    assert.match((await ordering).out, /order id: ord-1/);
+  } finally {
+    await kept.fake.stop();
+  }
+});
+
+test("when the attempt can't be logged before sending, nothing is sent and the quote can still be ordered", async () => {
+  const { fake, run, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    const log = join(home, "production", "orders.jsonl");
+    mkdirSync(log); // nothing has been logged yet; now nothing can be
+    const r = await run("order", "--confirm");
+    assert.equal(r.code, 1);
+    assert.match(r.err, /could not write the order log .*nothing was ordered/);
+    assert.equal(confirms(fake), 0);
+    assert.equal(state(home, "checkout.json").state, "prepared");
+    rmSync(log, { recursive: true });
+    assert.match(await ok("order", "--confirm"), /order id: ord-1/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("two quotes at once run one after the other", async () => {
+  const { fake, run, ok } = await filledCart({ prepareDelayMs: 600 });
+  try {
+    const first = run("quote");
+    await called(fake, "prepare_checkout");
+    const second = run("quote");
+    // Interleaved, the second would sync its cart under the first's quote and one of them would be thrown away.
+    assert.equal((await first).code, 0);
+    const later = await second;
+    assert.equal(later.code, 0, later.err);
+    const names = fake.calls.map((c) => c.name).filter((n) => /cart|prepare/.test(n));
+    assert.deepEqual(names, ["get_cart", "create_cart", "prepare_checkout", "get_cart", "update_cart", "prepare_checkout"]);
+    assert.match(await ok("order"), /DRY RUN/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("every list of lines in Chowdeck's cart reply is checked, and packaging lines are shown", async () => {
+  const two = await filledCart({ cartReply: (items) => ({ id: "cart-1", items, cart: { items: [...items, { item_id: 999, type: "menu", quantity: 4 }] } }) });
+  try {
+    assert.match((await two.run("quote")).err, /does not match this cart \(item 999: 0 here, 4 on Chowdeck\)/);
+    assert.equal(two.fake.calls.some((c) => c.name === "prepare_checkout"), false);
+  } finally {
+    await two.fake.stop();
+  }
+  const usual = await filledCart();
+  try {
+    const out = await usual.ok("quote");
+    assert.match(out, /packaging added by Chowdeck: 1 line \(its cost is in the total\)/);
+    assert.equal(JSON.parse(await usual.ok("quote", "--json")).packaging_lines, 1);
+  } finally {
+    await usual.fake.stop();
   }
 });
