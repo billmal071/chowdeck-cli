@@ -979,3 +979,73 @@ test("a quote says so when Chowdeck's cart does not list the choices, and refuse
     await odd.fake.stop();
   }
 });
+
+/** Puts a folder where a state file was, so the file can be neither read nor replaced. */
+function block(home: string, file: string): void {
+  const path = join(home, "production", file);
+  rmSync(path);
+  mkdirSync(path);
+  writeFileSync(join(path, "kept"), "");
+}
+
+test("when an unknown outcome can't be recorded, the warning does not suggest clearing the cart first", async () => {
+  const { fake, run, ok, home } = await filledCart({ confirm: "hang" });
+  try {
+    await ok("quote");
+    const ordering = run("order", "--confirm");
+    await sent(fake);
+    block(home, "checkout.json");
+    const r = await ordering;
+    assert.match(r.err, /warning: could not record the result on this computer/);
+    assert.match(r.err, /Clear the cart only after you have checked in the Chowdeck app/);
+    assert.doesNotMatch(r.err, /before the next order/);
+    assert.match(r.err, /may or may not have been placed\. Do NOT order again/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("an order whose cart can't be emptied afterwards stays blocked, not ready to be ordered again", async () => {
+  const { fake, run, ok, home } = await filledCart({ confirmDelayMs: 1000 });
+  try {
+    await ok("quote");
+    const ordering = run("order", "--confirm");
+    await sent(fake);
+    block(home, "cart.json");
+    const r = await ordering;
+    assert.match(r.out, /order id: ord-1/);
+    assert.match(r.err, /warning: could not record the result on this computer.*before the next order/);
+    assert.equal(state(home, "checkout.json").state, "confirming");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("choices listed only on a packaging line do not count as checked", async () => {
+  const { fake, run } = await filledCart({
+    cartReply: (items) => ({ id: "cart-1", items: [...items.map((i) => ({ item_id: i.item_id, type: i.type, quantity: i.quantity })), { item_id: 44899, type: "container", quantity: 1, modifiers: [] }, { item_id: 300, type: "menu", quantity: 0, modifiers: [] }] }),
+  });
+  try {
+    const r = await run("quote");
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /warning: Chowdeck's cart reply does not list the choices/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("an order with no order id does not point to a log that could not be written", async () => {
+  const { fake, run, ok, home } = await filledCart({ confirm: "noOrderId", confirmDelayMs: 1000 });
+  try {
+    await ok("quote");
+    const ordering = run("order", "--confirm");
+    await sent(fake);
+    block(home, "orders.jsonl");
+    const r = await ordering;
+    assert.match(r.out, /^ordered /);
+    assert.match(r.out, /no recognisable order id; find the order in the Chowdeck app/);
+    assert.doesNotMatch(r.out, /chowdeck history/);
+  } finally {
+    await fake.stop();
+  }
+});

@@ -15,7 +15,7 @@ export interface FakeOptions {
   /** prepare_checkout refuses because the wallet is empty. */
   emptyWallet?: boolean;
   /** How confirm_checkout behaves. */
-  confirm?: "ok" | "fail" | "hang" | "http500" | "textError" | "noResult" | "statusError";
+  confirm?: "ok" | "fail" | "hang" | "http500" | "textError" | "noResult" | "statusError" | "noOrderId";
   /** prepare_checkout and get_saved_addresses answer after this many milliseconds. */
   prepareDelayMs?: number;
   addressDelayMs?: number;
@@ -236,7 +236,7 @@ export class FakeChowdeck {
         const c = this.checkouts.get(String(args.checkout_id));
         if (!c || c.fingerprint !== args.fingerprint || args.confirmed !== true || c.used) return fail("Invalid or reused confirmation");
         c.used = true;
-        return ok({ order_id: "ord-1" });
+        return ok(this.opts.confirm === "noOrderId" ? {} : { order_id: "ord-1" });
       }
       case "get_order_status":
         return ok({ status: "preparing", total: 990000, currency: "NGN" });

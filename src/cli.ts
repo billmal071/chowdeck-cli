@@ -637,7 +637,7 @@ async function main(argv: string[]): Promise<void> {
         synced,
       );
     }
-    if (cart.items.some((i) => i.modifiers?.length) && !serverLines.some((l) => Array.isArray(get(l, "modifiers")))) {
+    if (cart.items.some((i) => i.modifiers?.length) && !serverLines.some((l) => get(l, "type") !== "container" && get(l, "quantity") !== 0 && Array.isArray(get(l, "modifiers")))) {
       console.error("warning: Chowdeck's cart reply does not list the choices made for each item, so they could not be checked against this cart. Check them in the Chowdeck app before ordering.");
     }
 
@@ -781,10 +781,20 @@ async function main(argv: string[]): Promise<void> {
           await store.saveCheckout(result);
         })
         // The outcome below must still be reported.
-        .catch((e: Error) => console.error(`warning: could not record the result on this computer (${clean(e.message)}). Run \`chowdeck cart clear\` before the next order`));
+        .catch((e: Error) =>
+          console.error(
+            `warning: could not record the result on this computer (${clean(e.message)}). ${
+              result.state === "unknown" ? "Clear the cart only after you have checked in the Chowdeck app whether the order was placed" : "Run `chowdeck cart clear` before the next order"
+            }`,
+          ),
+        );
     /** Once the confirmation is sent, a log that can't be written must not replace what happened. */
+    let logged = true;
     const logResult = (entry: Record<string, unknown>) =>
-      store.log(entry).catch((e: Error) => console.error(`warning: could not write the order log (${clean(e.message)}), so \`chowdeck history\` will not show this attempt's result`));
+      store.log(entry).catch((e: Error) => {
+        logged = false;
+        console.error(`warning: could not write the order log (${clean(e.message)}), so \`chowdeck history\` will not show this attempt's result`);
+      });
     await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
     let p: Record<string, unknown>;
     try {
@@ -808,7 +818,7 @@ async function main(argv: string[]): Promise<void> {
     await settle({ ...pending, state: "confirmed", order_id: orderId ?? null }, true);
     return out(
       { order_id: orderId ?? null, response: p },
-      `ordered ${summary}${orderId !== undefined ? `\norder id: ${text(orderId)} (track with \`chowdeck status ${text(orderId)}\`)` : "\nThe reply had no recognisable order id; the full reply is in `chowdeck history --json`."}`,
+      `ordered ${summary}${orderId !== undefined ? `\norder id: ${text(orderId)} (track with \`chowdeck status ${text(orderId)}\`)` : `\nThe reply had no recognisable order id; ${logged ? "the full reply is in `chowdeck history --json`." : "find the order in the Chowdeck app."}`}`,
     );
   }
 }
