@@ -159,6 +159,16 @@ function openBrowser(url: string): void {
 const page = (title: string, text: string) =>
   `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font-family:system-ui;padding:3rem"><h1>${title}</h1><p>${text}</p></body>`;
 
+/** Checks the client document the way Chowdeck does, so a moved or broken one fails with a clear reason. */
+export async function checkClientDocument(clientId: string): Promise<void> {
+  const why = "Chowdeck can't verify this app";
+  const res = await fetch(clientId, { redirect: "manual", signal: AbortSignal.timeout(20_000) });
+  if (res.status >= 300 && res.status < 400) throw new Error(`${why}: ${clientId} redirects to ${res.headers.get("location")}`);
+  if (!res.ok) throw new Error(`${why}: ${clientId} returned HTTP ${res.status}`);
+  const doc = (await res.json().catch(() => ({}))) as { client_id?: string };
+  if (doc.client_id !== clientId) throw new Error(`${why}: ${clientId} names a different client_id (${doc.client_id ?? "none"})`);
+}
+
 /**
  * Runs the browser sign-in: listens on a loopback callback, opens Chowdeck's consent page,
  * checks state (and iss when the server sends it), and exchanges the code for tokens.
@@ -169,6 +179,7 @@ export async function login(
   opts: { open?: (url: string) => void; timeoutMs?: number } = {},
 ): Promise<Tokens> {
   const { open = openBrowser, timeoutMs = 5 * 60_000 } = opts;
+  await checkClientDocument(env.clientId);
   const { resource, meta } = await discover(env.mcpUrl);
   const redirectUri = `http://127.0.0.1:${env.redirectPort}/callback`;
   const { verifier, challenge } = pkcePair();

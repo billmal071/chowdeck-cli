@@ -100,6 +100,8 @@ export class FakeChowdeck {
         },
       };
     }
+    if (url.pathname === "/client.json") return { status: 200, body: { client_id: `${this.base}/client.json` } };
+    if (url.pathname === "/moved.json") return { status: 301, headers: { Location: `${this.base}/client.json` } };
     if (url.pathname === "/oauth/authorize") {
       this.challenge = url.searchParams.get("code_challenge") ?? "";
       const back = new URL(url.searchParams.get("redirect_uri")!);

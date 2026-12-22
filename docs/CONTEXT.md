@@ -10,10 +10,10 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (26 tests) |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (27 tests) |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
-| OAuth client document | In `docs/oauth/client.json`; **GitHub Pages must be enabled** (main, `/docs`) for sign-in to work |
+| OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
 | Live test against Chowdeck | **Not done yet**: needs the user to sign in (sandbox first) on their own machine |
 | Cancel orders | Not possible: the MCP server has no cancellation tool |
 
@@ -42,7 +42,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 ## Next steps
 
-1. Enable GitHub Pages (main, `/docs`) and check that `https://billmal071.github.io/chowdeck-cli/oauth/client.json` returns the JSON with no redirect.
+1. (Done) GitHub Pages is live and Chowdeck accepts the client document.
 2. On the user's machine: `chowdeck login --sandbox`, then `chowdeck tools --json`, address, search, menu, cart, `quote --json`, and one sandbox `order --confirm`. Advance it in the sandbox console (https://console.chowdeck.com) and check `status`/`timeline`.
 3. Tighten `src/fields.ts` and the fake server to the real field names; re-run `npm test`.
 4. Then production, starting with a small order.

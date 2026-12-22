@@ -8,8 +8,10 @@ const MCP_URLS: Record<EnvName, string> = {
   sandbox: "https://console-api.chowdeck.com/mcp",
 };
 
-/** OAuth client ID: a Client ID Metadata Document served from the project's GitHub Pages site. */
-export const DEFAULT_CLIENT_ID = "https://billmal071.github.io/chowdeck-cli/oauth/client.json";
+/** OAuth client ID: a Client ID Metadata Document served from the project's
+ * GitHub Pages site. It must be the final URL: Chowdeck does not follow redirects, so if the
+ * Pages domain changes, change it here and in docs/oauth/client.json. */
+export const DEFAULT_CLIENT_ID = "https://chowdeck.godofshinobi.dev/oauth/client.json";
 export const DEFAULT_REDIRECT_PORT = 53682;
 
 export interface Env {

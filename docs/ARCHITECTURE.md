@@ -23,7 +23,7 @@ docs/oauth/client.json        the OAuth Client ID Metadata Document, served by G
 ## Sign-in (OAuth)
 
 - Endpoints come from `/.well-known/oauth-protected-resource/mcp` and the authorization server's metadata, not from code.
-- Public native client (`token_endpoint_auth_method: none`), identified by a Client ID Metadata Document at `https://billmal071.github.io/chowdeck-cli/oauth/client.json`. Chowdeck does not offer dynamic registration. The redirect is the loopback `http://127.0.0.1:53682/callback`.
+- Public native client (`token_endpoint_auth_method: none`), identified by a Client ID Metadata Document at `https://chowdeck.godofshinobi.dev/oauth/client.json`. Chowdeck does not offer dynamic registration. The redirect is the loopback `http://127.0.0.1:53682/callback`.
 - The authorize request includes `resource` (the exact MCP URL), PKCE S256 and a random `state`. The callback checks `state`, and `iss` when present.
 - Access tokens last an hour and are refreshed a minute before expiry. Refresh tokens rotate (the new one is saved) and the chain ends 30 days after sign-in.
 - `CHOWDECK_ACCESS_TOKEN` overrides the stored session (used by tests).

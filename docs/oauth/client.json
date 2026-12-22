@@ -1,5 +1,5 @@
 {
-  "client_id": "https://billmal071.github.io/chowdeck-cli/oauth/client.json",
+  "client_id": "https://chowdeck.godofshinobi.dev/oauth/client.json",
   "client_name": "chowdeck-cli",
   "client_uri": "https://github.com/billmal071/chowdeck-cli",
   "application_type": "native",

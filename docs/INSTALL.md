@@ -24,7 +24,7 @@ chowdeck login --sandbox   # Chowdeck's test environment
 
 This opens Chowdeck's sign-in and consent page in your browser and waits for it on `http://127.0.0.1:53682/callback`. Run it on the computer whose browser you use. The session lasts up to 30 days (access tokens renew automatically); `chowdeck logout` forgets it on this computer.
 
-The CLI identifies itself to Chowdeck with the document at `https://billmal071.github.io/chowdeck-cli/oauth/client.json` (from `docs/oauth/client.json`). It must be live for sign-in to work: in the repository's GitHub settings, **Pages → Build and deployment → Deploy from a branch → `main` / `/docs`**.
+The CLI identifies itself to Chowdeck with the document at `https://chowdeck.godofshinobi.dev/oauth/client.json` (from `docs/oauth/client.json`). It must be live for sign-in to work: in the repository's GitHub settings, **Pages → Build and deployment → Deploy from a branch → `main` / `/docs`**.
 
 ## 3. Choose an address and payment
 

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Env } from "./env.js";
 import { McpClient, ChowdeckError } from "./mcp.js";
-import { accessToken, authorizeUrl, discover, login, pkcePair, type Tokens } from "./oauth.js";
+import { accessToken, authorizeUrl, checkClientDocument, discover, login, pkcePair, type Tokens } from "./oauth.js";
 import { FakeChowdeck } from "./testing/fakeChowdeck.js";
 
 process.env.CHOWDECK_HOME = mkdtempSync(join(tmpdir(), "chowdeck-oauth-"));
@@ -15,7 +15,7 @@ const fake = new FakeChowdeck();
 before(() => fake.start());
 after(() => fake.stop());
 
-const env = (): Env => ({ name: "sandbox", mcpUrl: `${fake.base}/mcp`, clientId: "https://example.test/client.json", redirectPort: 53999 });
+const env = (): Env => ({ name: "sandbox", mcpUrl: `${fake.base}/mcp`, clientId: `${fake.base}/client.json`, redirectPort: 53999 });
 
 test("PKCE challenge is the S256 hash of the verifier", () => {
   const { verifier, challenge } = pkcePair();
@@ -62,4 +62,10 @@ test("a failed tool result becomes a definite (not uncertain) error", async () =
   const store = new Store("sandbox");
   const api = new McpClient(`${fake.base}/mcp`, (force) => accessToken(store, force));
   await assert.rejects(api.call("get_cart", { vendor_id: 1 }), (e: unknown) => e instanceof ChowdeckError && !e.uncertain && /No active cart/.test(e.message));
+});
+
+test("a client document that redirects is reported before opening the browser", async () => {
+  await checkClientDocument(`${fake.base}/client.json`);
+  await assert.rejects(checkClientDocument(`${fake.base}/moved.json`), /can't verify this app: .* redirects to/);
+  await assert.rejects(checkClientDocument(`${fake.base}/missing.json`), /returned HTTP 405/);
 });
