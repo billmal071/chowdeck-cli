@@ -136,8 +136,7 @@ export function cartMismatch(cart: Cart, serverLines: Record<string, unknown>[])
       .join(",");
 
   const byItem: [string, number][] = [];
-  const byChoice: [string, number][] = [];
-  const byPack: [string, number][] = [];
+  const counted: { id: string; q: number; mods: unknown; pack: unknown }[] = [];
   let listsChoices = false;
   let listsPacks = false;
   for (const line of serverLines) {
@@ -151,21 +150,20 @@ export function cartMismatch(cart: Cart, serverLines: Record<string, unknown>[])
     const mods = get(line, "modifiers");
     if (mods !== undefined && mods !== null && !Array.isArray(mods)) return `item ${text(id)} lists its choices in a form this CLI can't read`;
     if (Array.isArray(mods)) listsChoices = true;
-    byItem.push([String(id), q]);
-    byChoice.push([`${id} [${choices(mods)}]`, q]);
     const pack = get(line, "pack_reference");
     if (pack !== undefined && pack !== null) listsPacks = true;
-    byPack.push([`${id} in pack ${text(pack) || "(none)"}`, q]);
+    byItem.push([String(id), q]);
+    counted.push({ id: String(id), q, mods, pack });
   }
   const items = differ(tally(cart.items.map((i) => [String(i.item_id), i.quantity])), tally(byItem));
   if (items) return items;
-  // Packs are compared only when this cart names some: otherwise they are Chowdeck's to name.
-  if (listsPacks && cart.items.some((i) => i.pack_reference)) {
-    const packs = differ(tally(cart.items.map((i) => [`${i.item_id} in pack ${i.pack_reference ? text(i.pack_reference) : "(none)"}`, i.quantity])), tally(byPack));
-    if (packs) return packs;
-  }
-  if (!listsChoices) return null;
-  return differ(tally(cart.items.map((i) => [`${i.item_id} [${choices(i.modifiers)}]`, i.quantity])), tally(byChoice));
+  // Packs are compared only when this cart names some (otherwise they are Chowdeck's to name) and
+  // the reply lists them; choices only when the reply lists them. Together, so that a choice
+  // can't move from one pack to another unnoticed.
+  const packs = listsPacks && cart.items.some((i) => i.pack_reference);
+  if (!packs && !listsChoices) return null;
+  const key = (id: string, pack: unknown, mods: unknown) => `${id}${packs ? ` in pack ${text(pack) || "(none)"}` : ""}${listsChoices ? ` [${choices(mods)}]` : ""}`;
+  return differ(tally(cart.items.map((i) => [key(String(i.item_id), i.pack_reference, i.modifiers), i.quantity])), tally(counted.map((c) => [key(c.id, c.pack, c.mods), c.q])));
 }
 
 /** Items only, before packaging, delivery and fees; null when any line's price is unknown. */
