@@ -1,40 +1,100 @@
 # chowdeck-cli
 
-Order food, groceries and pharmacy items on [Chowdeck](https://chowdeck.com) from the terminal, through Chowdeck's official MCP server, plus an agent skill so an AI assistant can do it for you with your approval.
+Let your AI agent order from [Chowdeck](https://chowdeck.com): food, groceries and pharmacy items. It finds a vendor, builds the cart and shows you the price, and nothing is paid for until you say yes.
+
+You get a `chowdeck` command that works in any terminal, and a skill that teaches agents how to use it. It runs on Chowdeck's official MCP server. This is an independent project, not made by Chowdeck.
+
+> **Status: early.** Sign-in works against the real Chowdeck. Browsing, quoting and ordering are tested against a local stand-in server, and no real order has been placed with it yet. Check every quote before you confirm.
+
+## Install
+
+You need [Node.js](https://nodejs.org) 20 or newer.
 
 ```bash
-npm install && npm run build
-node dist/cli.js login                    # sign in on Chowdeck's page in your browser
-node dist/cli.js address list
-node dist/cli.js address use ADDRESS_ID
-node dist/cli.js search jollof
-node dist/cli.js menu VENDOR_ID
-node dist/cli.js item VENDOR_ID ITEM_ID   # option groups and their --modifier IDs
-node dist/cli.js cart add VENDOR_ID ITEM_ID 1 --modifier GROUP_ID:OPTION_ID
-node dist/cli.js quote                    # prices the order on Chowdeck; pays nothing
-node dist/cli.js order                    # dry run
-node dist/cli.js order --confirm          # places and pays for it
+git clone https://github.com/billmal071/chowdeck-cli
+cd chowdeck-cli
+npm install
+npm install -g .
 ```
 
-Add `--sandbox` (or `CHOWDECK_ENV=sandbox`) to use Chowdeck's test environment, and `--json` to any command for machine-readable output.
+That puts `chowdeck` on your PATH. Keep the folder, because the command runs from it. To update, run `git pull && npm install` there.
+
+## Set up once
+
+```bash
+chowdeck login                    # opens Chowdeck's sign-in page in your browser
+chowdeck address list             # your saved delivery addresses
+chowdeck address use ADDRESS_ID
+chowdeck config --max-spend 10000 # the most any one order can cost, in naira
+```
+
+You stay signed in for up to 30 days.
+
+## Use it with an agent
+
+```bash
+chowdeck skill install            # Claude Code, all projects
+```
+
+Then just ask:
+
+> Find me jollof rice nearby, under ₦6,000, and show me the total before ordering.
+
+| Agent | How to add the skill |
+|---|---|
+| Claude Code, all projects | `chowdeck skill install` |
+| Claude Code, one project | `chowdeck skill install --project` |
+| Other agents that support skills | `npx skills add billmal071/chowdeck-cli`, or `chowdeck skill install --dir PATH` |
+| Anything else with a shell | `chowdeck skill` prints the instructions to paste in |
+
+The agent needs to run shell commands on the computer where you signed in. You sign in yourself; the agent never needs your phone number or OTP.
+
+**Building your own agent?** Every command takes `--json` and never prompts, except `login`, which waits for the browser. Results go to stdout, errors go to stderr, and a failure exits with a non-zero code. Amounts from Chowdeck are in minor units (100000 = ₦1,000).
+
+## Use it yourself
+
+```bash
+chowdeck search "jollof rice"
+chowdeck menu VENDOR_ID
+chowdeck item VENDOR_ID ITEM_ID       # sizes, sides and extras, with their IDs
+chowdeck cart add VENDOR_ID ITEM_ID 2 --modifier GROUP_ID:OPTION_ID
+chowdeck quote                        # the real price; pays nothing
+chowdeck order                        # review it
+chowdeck order --confirm              # place it and pay
+chowdeck status ORDER_ID
+```
+
+| Command | What it does |
+|---|---|
+| `login`, `logout`, `whoami` | Manage your sign-in |
+| `address list \| use \| search \| add` | Choose or save a delivery address |
+| `search`, `menu`, `item` | Find vendors (`--type`), products (`--products`) and item options |
+| `cart add \| show \| remove \| clear \| note` | Build the cart, one vendor at a time |
+| `pay options \| use wallet \| use card` | Choose how to pay (wallet by default) |
+| `quote`, `order` | Price the order, then review or confirm it |
+| `status`, `timeline`, `history` | Track orders |
+| `vouchers list \| balances \| claim` | Use vouchers |
+| `config --max-spend` | Set your spending limit per order |
+| `skill`, `skill install` | Print or install the agent skill |
+
+`chowdeck --help` has every option. Orders can't be cancelled from here, because Chowdeck's server has no way to do it; use the Chowdeck app or support.
 
 ## Safety
 
-- Nothing is paid for without `order --confirm`, and only for the exact quote last prepared: a changed cart, address or payment method, or an expired quote, needs a new `quote`.
-- A per-order spend cap (`config --max-spend`, default ₦15,000). If the quote's payable total can't be identified, ordering is refused rather than guessed.
-- A confirmation that gets no reply is never retried, and further orders are blocked until you have checked what happened.
-- Every confirmation attempt and result is logged to `orders.jsonl`.
-- Sign-in uses OAuth with PKCE on Chowdeck's own page; the CLI never sees your password or OTP.
-- The saved sign-in is encrypted, with its key in your system's keychain where there is one (see [`docs/INSTALL.md`](docs/INSTALL.md#how-your-sign-in-is-stored)).
+- **Nothing is paid without `order --confirm`**, and only for the exact quote you last saw. If the cart, address or payment method changes, or the quote expires, you need a new one.
+- **Spending limit:** orders over your limit (₦15,000 unless you change it) are refused, and so is any quote whose total can't be read with certainty.
+- **No double orders:** if Chowdeck doesn't answer a confirmation, it is never retried. New orders are blocked until you have checked what happened.
+- **Your sign-in is encrypted**, with its key in your system's keychain where there is one. [How it's stored](docs/INSTALL.md#how-your-sign-in-is-stored).
+- **Know the limits:** asking you first is an instruction in the skill, and an agent with full shell access could ignore it. Keep your agent's permission prompts on for `chowdeck order`, and set a low spending limit.
 
-## Docs
+## More
 
-- [`docs/INSTALL.md`](docs/INSTALL.md): install, sign in, install the agent skill
-- [`docs/CONTEXT.md`](docs/CONTEXT.md): status, findings about Chowdeck, decisions and next steps (start here in a new session)
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): code layout, MCP client, OAuth, safety model, configuration
-- [`skills/chowdeck/SKILL.md`](skills/chowdeck/SKILL.md): the agent skill
+- [Install details, storage and uninstalling](docs/INSTALL.md)
+- [How it works, and all settings](docs/ARCHITECTURE.md)
+- [Project status and decisions](docs/CONTEXT.md)
+- [The agent skill](skills/chowdeck/SKILL.md)
 
-`npm test` runs the unit and end-to-end tests against a local fake Chowdeck server.
+To work on it: `npm run build`, `npm run typecheck`, and `npm test`, which needs no Chowdeck account.
 
 ## License
 

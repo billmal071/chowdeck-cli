@@ -40,15 +40,15 @@ Payment defaults to your Chowdeck wallet. To use a saved card, quote once, then 
 
 The skill is `skills/chowdeck/SKILL.md`. The agent runs `chowdeck` in a shell, so make sure `chowdeck --help` works in the shell the agent uses, and sign in yourself first.
 
-- **Claude Code (all projects):**
-  ```bash
-  mkdir -p ~/.claude/skills/chowdeck
-  cp skills/chowdeck/SKILL.md ~/.claude/skills/chowdeck/SKILL.md
-  ```
-- **Claude Code (one project):** copy it to `.claude/skills/chowdeck/SKILL.md` inside that project.
-- **Other agents:** it is plain markdown instructions. Paste it into the agent's instructions or rules file.
+```bash
+chowdeck skill install                # Claude Code, all projects
+chowdeck skill install --project      # Claude Code, this project only
+chowdeck skill install --dir PATH     # another agent's skills folder
+```
 
-Try it in the sandbox first: `export CHOWDECK_ENV=sandbox`.
+Other ways: `npx skills add billmal071/chowdeck-cli` installs it for many agents, and `chowdeck skill` prints it so you can paste it into any agent's instructions. Run the install again after updating the CLI.
+
+If Chowdeck has given you a sandbox account, try it there first: `export CHOWDECK_ENV=sandbox`.
 
 ## Where data lives
 

@@ -8,6 +8,7 @@ import { get, groupOptions, idArg, list, modifierGroups, name, pick, price, quot
 import { ChowdeckError, McpClient } from "./mcp.js";
 import { formatMoney, toMinor } from "./money.js";
 import { accessToken, login, type Tokens } from "./oauth.js";
+import { installSkill, skillText } from "./skill.js";
 import { Store, type Cart, type PendingCheckout } from "./store.js";
 
 const usage = `chowdeck - order food on Chowdeck from the terminal
@@ -15,6 +16,10 @@ const usage = `chowdeck - order food on Chowdeck from the terminal
 Account
   chowdeck login | logout | whoami
   chowdeck config [--max-spend AMOUNT]
+
+For AI agents
+  chowdeck skill                                  print the agent skill (instructions for driving this CLI)
+  chowdeck skill install [--project | --dir PATH] add it to Claude Code, this project, or another skills folder
 
 Delivery address (required before searching)
   chowdeck address list | use ADDRESS_ID
@@ -71,10 +76,19 @@ async function main(argv: string[]): Promise<void> {
       answer: { type: "string" },
       vendor: { type: "string" },
       delivery: { type: "string" },
+      project: { type: "boolean" },
+      dir: { type: "string" },
     },
   });
   const [cmd, ...pos] = positionals;
   if (!cmd || cmd === "help" || v.help) return void console.log(usage);
+
+  if (cmd === "skill") {
+    if (!pos[0]) return void console.log(await skillText());
+    if (pos[0] !== "install" || (v.project && v.dir)) throw new Error("usage: chowdeck skill [install [--project | --dir PATH]]");
+    const file = await installSkill({ project: v.project, dir: v.dir });
+    return void console.log(v.json ? JSON.stringify({ installed: file }) : `installed the chowdeck skill: ${file}\nRun this again after updating chowdeck-cli.`);
+  }
 
   const env = resolveEnv(!!v.sandbox);
   const store = new Store(env.name);

@@ -11,6 +11,7 @@ src/env.ts       production / sandbox endpoints, client ID, redirect port
 src/store.ts     per-environment files under $CHOWDECK_HOME
 src/cart.ts      local cart: merging lines, wire format, zeroing removed lines, quote hash
 src/fields.ts    defensive field lookup for response fields Chowdeck's docs don't name; quote total
+src/skill.ts     `chowdeck skill`: prints or installs the bundled agent skill
 src/money.ts     minor units and formatting (NGN, GHS, XAF, XOF)
 src/testing/fakeChowdeck.ts   local fake of Chowdeck's OAuth and MCP servers for the tests
 skills/chowdeck/SKILL.md      instructions that teach an agent the ordering workflow

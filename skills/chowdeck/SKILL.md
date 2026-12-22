@@ -7,6 +7,8 @@ description: Order food, groceries or pharmacy items on Chowdeck with the `chowd
 
 The CLI talks to Chowdeck's official MCP server. Always pass `--json` and read the result. Amounts from Chowdeck are integers in minor units (NGN 100000 = ₦1,000); amounts you type on the command line (`--max-spend`, `--tip`, `--amount`) are in naira.
 
+If `chowdeck` is not found, ask the user to install it (https://github.com/billmal071/chowdeck-cli#install). `chowdeck --help` lists every command.
+
 ## Workflow
 
 1. **Signed in?** `chowdeck whoami --json`. If not, tell the user to run `chowdeck login` themselves: it opens Chowdeck's sign-in page in their browser. Never ask for their phone number, OTP or password.

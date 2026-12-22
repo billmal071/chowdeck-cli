@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -219,6 +219,21 @@ test("without a session, commands say to sign in", async () => {
     assert.match((await run("address", "list")).err, /not signed in; run `chowdeck login`/);
   } finally {
     delete process.env.CHOWDECK_TEST_NO_TOKEN;
+    await fake.stop();
+  }
+});
+
+test("the skill prints and installs without signing in", async () => {
+  const { fake, ok, run } = await setup();
+  try {
+    const skill = await ok("skill");
+    assert.match(skill, /^---\nname: chowdeck\n/);
+    const dir = mkdtempSync(join(tmpdir(), "chowdeck-skill-"));
+    for (let i = 0; i < 2; i++) await ok("skill", "install", "--dir", dir); // reinstalling updates it
+    assert.equal(readFileSync(join(dir, "chowdeck", "SKILL.md"), "utf8").trim(), skill.trim());
+    assert.match((await run("skill", "remove")).err, /usage: chowdeck skill/);
+    assert.equal(fake.calls.length, 0);
+  } finally {
     await fake.stop();
   }
 });
