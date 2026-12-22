@@ -60,6 +60,11 @@ export interface PendingCheckout {
   quote: unknown;
   order_id?: string | number | null;
   error?: string;
+  /** The payment method that was quoted. */
+  payment?: Settings["payment"];
+  /** Which process is confirming, and since when, so `cart clear` can tell a running one from a dead one. */
+  confirming_pid?: number;
+  confirming_at?: string;
 }
 
 export class Store {
@@ -116,7 +121,8 @@ export class Store {
   /** Append-only log of every order attempt and result. */
   async log(entry: Record<string, unknown>): Promise<void> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
-    await appendFile(join(this.dir, "orders.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", { mode: 0o600 });
+    // Each entry starts on a new line, so one cut short by a crash can't swallow the next.
+    await appendFile(join(this.dir, "orders.jsonl"), "\n" + JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", { mode: 0o600 });
   }
 
   /** Every logged entry. A line that can't be read (a crash mid-write) is returned as `damaged`. */
@@ -125,7 +131,9 @@ export class Store {
       const text = await readFile(join(this.dir, "orders.jsonl"), "utf8");
       return text.split("\n").filter(Boolean).map((l) => {
         try {
-          return JSON.parse(l) as Record<string, unknown>;
+          const entry: unknown = JSON.parse(l);
+          if (entry === null || typeof entry !== "object" || Array.isArray(entry)) throw new Error("not an entry");
+          return entry as Record<string, unknown>;
         } catch {
           return { event: "damaged" };
         }

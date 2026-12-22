@@ -527,6 +527,11 @@ test("an option or argument that the command does not take is refused, not ignor
     assert.match((await run("search", "jollof", "rice")).err, /takes no more arguments: "rice"/);
     assert.match((await run("quote", "--confirm")).err, /--confirm is not an option of `chowdeck quote`/);
     assert.match((await run("cart", "add", "501", "302", "--tip", "5")).err, /--tip is not an option of `chowdeck cart add`/);
+    assert.match((await run("pay", "use", "wallet", "--split-wallet")).err, /usage: chowdeck pay use/);
+    assert.match((await run("pay", "use", "wallet", "77")).err, /usage: chowdeck pay use/);
+    assert.match((await run("menu", "501", "--page", "abc")).err, /--page must be a whole number/);
+    assert.match((await run("quote", ...Array.from({ length: 11 }, (_, i) => `--promo=P${i}`))).err, /at most 10 promo codes/);
+    await ok("quote");
     assert.match(await ok("order", "--confirm", "--json"), /ord-1/);
   } finally {
     await fake.stop();
@@ -743,12 +748,14 @@ test("pay options does not reuse the total of an order that was already placed",
 test("history still lists orders when one line of the log is damaged", async () => {
   const { fake, ok, home } = await filledCart();
   try {
+    // A write cut short leaves no line break; the next entry must not be glued to it and lost.
+    appendFileSync(join(home, "production", "orders.jsonl"), "null\n{half a line");
     await ok("quote");
     await ok("order", "--confirm");
-    appendFileSync(join(home, "production", "orders.jsonl"), "{half a line\n");
     const text = await ok("history");
+    assert.match(text, /confirm_attempt/);
     assert.match(text, /confirmed {2}order ord-1/);
-    assert.match(text, /1 damaged line/);
+    assert.match(text, /2 damaged lines/);
   } finally {
     await fake.stop();
   }
@@ -757,7 +764,9 @@ test("history still lists orders when one line of the log is damaged", async () 
 test("order --confirm waits for the lock, then acts on the checkout as it is by then", async () => {
   for (const [change, why] of [
     [{ state: "confirming" }, /another chowdeck command is already confirming this order/],
-    [{ expires_at: new Date(Date.now() - 60_000).toISOString() }, /the checkout changed while this command was starting; nothing was ordered/],
+    // If the command is slow to start it reads the changed file from the outset and refuses for
+    // the first reason; in time, it must notice the change after the lock. Neither may order.
+    [{ cart_hash: "changed" }, /the checkout changed while this command was starting; nothing was ordered|changed since the quote/],
   ] as const) {
     const { fake, run, ok, home } = await filledCart();
     try {
@@ -767,7 +776,7 @@ test("order --confirm waits for the lock, then acts on the checkout as it is by 
       // Stand in for another command that holds the lock while this one starts.
       await withLock(join(home, "production", "checkout.lock"), "busy", async () => {
         ordering = run("order", "--confirm");
-        await sleep(1200);
+        await sleep(2000);
         assert.equal(confirms(fake), 0, "nothing is confirmed while another command holds the lock");
         writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...change }));
       });
@@ -778,5 +787,84 @@ test("order --confirm waits for the lock, then acts on the checkout as it is by 
     } finally {
       await fake.stop();
     }
+  }
+});
+
+/** Waits until the saved checkout reaches a state. */
+async function until(home: string, want: string): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    try {
+      if (state(home, "checkout.json").state === want) return;
+    } catch {
+      // not written yet, or being replaced
+    }
+    await sleep(25);
+  }
+  throw new Error(`the checkout never became ${want}`);
+}
+
+test("a payment method changed while a quote is being prepared is not undone by that quote", async () => {
+  const { fake, run, ok } = await filledCart({ prepareDelayMs: 900 });
+  try {
+    await ok("pay", "use", "card", "77");
+    const slow = run("quote");
+    await sleep(450);
+    await ok("pay", "use", "wallet");
+    const r = await slow;
+    assert.equal(r.code, 1);
+    assert.match(r.err, /changed while this quote was being prepared/);
+    assert.match((await run("order", "--confirm")).err, /no prepared checkout/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("order shows the payment method that was quoted and refuses if the setting no longer matches it", async () => {
+  const { fake, run, ok, home } = await filledCart();
+  try {
+    await ok("pay", "use", "card", "77");
+    await ok("quote");
+    assert.match(await ok("order"), /paid by card 77/);
+    writeFileSync(join(home, "production", "settings.json"), JSON.stringify({ ...state(home, "settings.json"), payment: { method: "wallet" } }));
+    assert.match((await run("order", "--confirm")).err, /payment method changed since the quote/);
+    assert.equal(confirms(fake), 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("cart clear waits while the command that is confirming is still running", async () => {
+  const { fake, run, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    const file = join(home, "production", "checkout.json");
+    const confirmingBy = (pid: number) => writeFileSync(file, JSON.stringify({ ...state(home, "checkout.json"), state: "confirming", confirming_pid: pid, confirming_at: new Date().toISOString() }));
+    confirmingBy(process.pid); // this test is running, as the confirming command would be
+    assert.match((await run("cart", "clear")).err, /is still confirming an order/);
+    assert.equal(state(home, "checkout.json").state, "confirming");
+    confirmingBy(999999999); // that command has died
+    assert.match(await ok("cart", "clear"), /the previous checkout was confirming/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("an order's result is logged but never written over a checkout that is no longer its own", async () => {
+  const { fake, run, ok, home } = await filledCart({ confirmDelayMs: 1000 }); // under the tests' 1.5 s request timeout
+  try {
+    await ok("quote");
+    const ordering = run("order", "--confirm");
+    await until(home, "confirming");
+    // Stand in for a later order that has taken over the cart and checkout.
+    const later = { ...state(home, "checkout.json"), checkout_id: "chk-later" };
+    writeFileSync(join(home, "production", "checkout.json"), JSON.stringify(later));
+    writeFileSync(join(home, "production", "cart.json"), JSON.stringify({ vendor_id: 501, items: [{ item_id: 303, quantity: 1 }], synced: [] }));
+    assert.match((await ordering).out, /order id: ord-1/);
+    assert.equal(state(home, "checkout.json").checkout_id, "chk-later");
+    assert.equal(state(home, "checkout.json").state, "confirming");
+    assert.equal(state(home, "cart.json").items.length, 1, "the later order's cart is kept");
+    assert.match(readFileSync(join(home, "production", "orders.jsonl"), "utf8"), /"event":"confirmed","environment":"production","checkout_id":"chk-1"/);
+  } finally {
+    await fake.stop();
   }
 });

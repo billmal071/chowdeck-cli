@@ -19,6 +19,7 @@ skills/chowdeck/SKILL.md      instructions that teach an agent the ordering work
 scripts/build.mjs            clean build, and makes dist/cli.js executable
 scripts/test.mjs             builds, then runs every test file with coverage, and fails below its coverage floors
 scripts/check-package.mjs    fails unless the npm package holds the CLI and skill and nothing else
+scripts/package-files.mjs    the list of files the npm package may hold
 scripts/shape.mjs            prints the structure of saved --json replies without the data
 docs/index.html, llms.txt     the project website (GitHub Pages serves docs/ at chowdeck.godofshinobi.dev)
 docs/oauth/client.json        the OAuth Client ID Metadata Document, served by GitHub Pages
@@ -44,7 +45,7 @@ docs/oauth/client.json        the OAuth Client ID Metadata Document, served by G
 
 ## Local state and commands run at once
 
-`cart.json`, `settings.json` and `checkout.json` are changed only while holding `checkout.lock`, and each change starts from the file as it is then, not as it was when the command started. No network call is made while holding it. `quote` checks for an unresolved confirmation again before it saves, so a quote that was already running cannot replace an `unknown` or `confirming` checkout. `cart clear` is the one command that may drop one.
+`cart.json`, `settings.json` and `checkout.json` are changed only while holding `checkout.lock`, and each change starts from the file as it is then, not as it was when the command started. No network call is made while holding it. `quote` checks for an unresolved confirmation again before it saves, so a quote that was already running cannot replace an `unknown` or `confirming` checkout. `cart clear` is the one command that may drop one, and it refuses while the command that is confirming is still running. `quote` also refuses to save if the cart, address or payment method changed while it was being prepared; the payment method is part of the quote's hash and is stored with the checkout, and `order` shows and checks that copy. `order` writes its result only if the checkout is still its own and still `confirming`; it always writes the log.
 
 Each command accepts only its own options and arguments (`TAKES` in `src/cli.ts`); anything else is an error, so `order --confirm --max-spend 1` does nothing.
 
@@ -55,7 +56,7 @@ Vendor and item names and error messages are written by other people. `text()` r
 ## Ordering flow and safety
 
 1. `cart add` validates the item and each `--modifier GROUP_ID:OPTION_ID[:QTY]` against `get_vendor_catalog` and stores the line locally. It refuses sold-out items and choices, missing required choices and too many choices.
-2. `quote` sends the whole cart (`create_cart`, or `update_cart` with removed lines at quantity 0), refuses unless the menu lines in Chowdeck's reply are exactly the items and quantities it sent (or if it can't find or read them), then calls `prepare_checkout`. It stores `checkout_id`, `quote.fingerprint`, currency, expiry, the payable total and a hash of the cart, notes and address in `checkout.json`. Nothing is paid.
+2. `quote` sends the whole cart (`create_cart`, or `update_cart` with removed lines at quantity 0), refuses unless the lines in Chowdeck's reply are the items and quantities it sent, with the same choices when the reply lists them (or if it can't find or read the lines, or one is of a kind it did not send; packaging lines are ignored), then calls `prepare_checkout`. It stores `checkout_id`, `quote.fingerprint`, currency, expiry, the payable total and a hash of the cart, notes and address in `checkout.json`. Nothing is paid.
    A new quote drops the previous one before it starts, so a quote that fails leaves nothing to order. The quote's currency must be one the CLI knows (`src/money.ts`), since the total is in that currency's minor units. `--tip` is converted in the currency recorded from the menu when items were added, and the quote is refused if it comes back in another.
 3. `order` is a dry run. `order --confirm` checks: a prepared checkout exists; cart, notes and address hash unchanged; not expired (an expiry that is missing or not a full timestamp with a time zone counts as unreadable and blocks the order); payable total identified; total within `max_spend`. Holding `checkout.lock`, it re-reads the checkout and records `confirming`, so of two commands started together only one goes on. It logs the attempt before calling `confirm_checkout` with `checkout_id`, `fingerprint` and `confirmed: true`.
 4. Only an explicit refusal from Chowdeck (status "failed", 401, 403, 429) counts as a definite failure; a timeout, 5xx or unreadable reply is "unknown". A reply to `confirm_checkout` counts as an order only when its status is "success"; anything else that is not a refusal is "unknown" too. A definite failure marks the checkout `failed` (quote again to retry). No reply marks it `unknown`: the CLI never retries and blocks quotes, orders and any cart, address or payment change until the user checks and runs `cart clear`.
