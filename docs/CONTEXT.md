@@ -68,7 +68,7 @@ Do these on the computer that is signed in. A cloud session can't sign in.
      - `quoteTotal` falls through to another field when the preferred one is not a valid number: `{amounts: {payable: "820000", total: 700000}}` gives 700000 instead of failing closed. It also prefers `amounts.total` over a top-level `payable`.
      - `quote --tip` always converts the tip as naira, so for an XAF or XOF vendor `--tip 200` would send 100 times too much.
 3. **One small real order.** The user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
-4. **Update the "Still early" notes** in `README.md` and `docs/index.html`, and the status table above.
+4. **Update the status notes** in `README.md` ("Status: early") and `docs/index.html` ("Where it stands"), and the status table above.
 5. **Try the skill with a real agent** (`chowdeck skill install`) with the cap at 1: it should ask about required options, show the whole quote and stop for approval.
 6. **Publish to npm** from the user's account. `chowdeck-cli` was free on 2026-12-22. Then make `npm install -g chowdeck-cli` the install step in the README, website and skill. The first publish is by hand (`npm publish`); then add the trusted publisher on npmjs.com (GitHub Actions, `billmal071/chowdeck-cli`, workflow `release.yml`, environment `npm`) so later versions publish from a GitHub release whose tag is `v` + the `package.json` version.
 7. Later: test sign-in storage on macOS and Windows; delete `docs/outreach/` if the user agrees, since it is public on the website.

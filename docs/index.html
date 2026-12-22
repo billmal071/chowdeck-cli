@@ -184,21 +184,22 @@ chowdeck address use ADDRESS_ID</pre></div>
 
   <section id="test">
     <h2>Help test it</h2>
+    <p style="margin-top:1rem">Testing means browsing and asking for a price. Don’t run <code>chowdeck order --confirm</code> to test: it places and pays for a real order.</p>
     <ol class="steps">
       <li>
-        <p>Set the spending limit to ₦1 first. With that limit the command refuses to place any order, so you can try everything else on your real account.</p>
+        <p>Set the spending limit to ₦1 first. The command then refuses any order that costs more than ₦1. It is a safety net, not a reason to try ordering.</p>
         <div class="code"><pre tabindex="0">chowdeck config --max-spend 1</pre></div>
       </li>
       <li>
-        <p>Find a vendor, read its menu and ask for a price. A quote pays nothing. Chowdeck only gives one when your wallet covers the order or you have a saved card.</p>
+        <p>Find a vendor, read its menu and ask for a price. A quote pays nothing, but it does put the items in your real Chowdeck cart, so empty that in the app afterwards. Chowdeck only gives a price when your wallet covers the order. If an item has required options, <code>chowdeck item VENDOR_ID ITEM_ID</code> lists them.</p>
         <div class="code"><pre tabindex="0">chowdeck search "jollof"
 chowdeck menu VENDOR_ID
 chowdeck cart add VENDOR_ID ITEM_ID
 chowdeck quote</pre></div>
       </li>
       <li>
-        <p>Tell us what broke. Replies can hold your address, so share only their structure. <a href="https://github.com/billmal071/chowdeck-cli/issues/new/choose">Open an issue</a> with what this prints.</p>
-        <div class="code"><pre tabindex="0">chowdeck quote --json > reply.json
+        <p>Tell us what broke. <a href="https://github.com/billmal071/chowdeck-cli/issues/new/choose">Open an issue</a> with the command you ran and the line that starts with <code>error:</code>. Leave out any JSON printed under it, because it can hold your address. If a command worked but showed something wrong, run this in the chowdeck-cli folder and share what it prints, after reading it. It shows field names and amounts, not your details.</p>
+        <div class="code"><pre tabindex="0">chowdeck menu VENDOR_ID --json > reply.json
 node scripts/shape.mjs reply.json</pre></div>
       </li>
     </ol>
@@ -207,8 +208,8 @@ node scripts/shape.mjs reply.json</pre></div>
   <section>
     <h2>Where it stands</h2>
     <ul class="limits">
-      <li><strong>Works with the real Chowdeck:</strong> sign-in, saved addresses, search, menus, options, carts and payment methods.</li>
-      <li><strong>Not proven there yet:</strong> a full quote and an order. Both pass against a stand-in server only, so check every quote before you say yes.</li>
+      <li><strong>Works with the real Chowdeck:</strong> sign-in, saved addresses, search, menus, options, carts and listing payment options.</li>
+      <li><strong>Not proven there yet:</strong> a full quote, paying by card and an order. They pass against a stand-in server only, so check every quote before you say yes.</li>
       <li><strong>Checked on every change:</strong> the tests run on Linux, macOS and Windows, and every change is reviewed before it is merged.</li>
       <li><strong>No cancelling from here.</strong> Use the Chowdeck app or support for that.</li>
     </ul>
