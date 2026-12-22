@@ -2,7 +2,7 @@
 
 Let your AI agent order from [Chowdeck](https://chowdeck.com): food, groceries and pharmacy items. It finds a vendor, builds the cart and shows you the price, and nothing is paid for until you say yes.
 
-You get a `chowdeck` command that works in any terminal, and a skill that teaches agents how to use it. It runs on Chowdeck's official MCP server. This is an independent project, not made by Chowdeck.
+See [the website](https://chowdeck.godofshinobi.dev) for a quick look. You get a `chowdeck` command that works in any terminal, and a skill that teaches agents how to use it. It runs on Chowdeck's official MCP server. This is an independent project, not made by Chowdeck.
 
 > **Status: early.** Sign-in works against the real Chowdeck. Browsing, quoting and ordering are tested against a local stand-in server, and no real order has been placed with it yet. Check every quote before you confirm.
 

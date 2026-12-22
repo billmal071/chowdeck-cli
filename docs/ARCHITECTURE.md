@@ -15,6 +15,7 @@ src/skill.ts     `chowdeck skill`: prints or installs the bundled agent skill
 src/money.ts     minor units and formatting (NGN, GHS, XAF, XOF)
 src/testing/fakeChowdeck.ts   local fake of Chowdeck's OAuth and MCP servers for the tests
 skills/chowdeck/SKILL.md      instructions that teach an agent the ordering workflow
+docs/index.html, llms.txt     the project website (GitHub Pages serves docs/ at chowdeck.godofshinobi.dev)
 docs/oauth/client.json        the OAuth Client ID Metadata Document, served by GitHub Pages
 ```
 

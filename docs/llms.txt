@@ -1,0 +1,8 @@
+# chowdeck-cli
+
+> A command-line tool and agent skill for ordering food, groceries and pharmacy items on Chowdeck (Nigeria and other countries it serves) through Chowdeck's MCP server. Independent, not made by Chowdeck. Never place an order without the user's approval of the exact quote.
+
+- [Agent skill: how to drive the CLI](https://raw.githubusercontent.com/billmal071/chowdeck-cli/main/skills/chowdeck/SKILL.md)
+- [README: install, commands, safety](https://raw.githubusercontent.com/billmal071/chowdeck-cli/main/README.md)
+- [Install and sign-in details](https://chowdeck.godofshinobi.dev/INSTALL.md)
+- [Architecture and settings](https://chowdeck.godofshinobi.dev/ARCHITECTURE.md)

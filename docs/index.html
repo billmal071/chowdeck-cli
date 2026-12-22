@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chowdeck-cli: let your agent order food</title>
+<meta name="description" content="A command and an agent skill for ordering on Chowdeck. Your AI agent builds the order, and nothing is paid until you say yes. Independent and open source.">
+<meta property="og:title" content="chowdeck-cli">
+<meta property="og:description" content="Your agent builds the order. You say yes.">
+<meta name="theme-color" content="#F7B500">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23F7B500'/%3E%3Cpath d='M0 11h32v4H0zM0 18h32v4H0z' fill='%231C1810'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Barlow:wght@400;500;600&display=swap">
+<style>
+  :root {
+    --danfo: #F7B500;
+    --ink: #1C1810;
+    --slip: #FFFFFF;
+    --road: #E9EAE6;
+    --muted: #5B564A;
+    --pepper: #B3261E;
+    --sign: "Barlow Condensed", "Arial Narrow", Impact, sans-serif;
+    --text: Barlow, "Helvetica Neue", Arial, sans-serif;
+    --code: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--road); color: var(--ink); font: 400 1.125rem/1.55 var(--text); }
+  a { color: inherit; text-underline-offset: .18em; }
+  a:hover { text-decoration-thickness: 2px; }
+  :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  .wrap { width: min(68rem, 100% - 2.5rem); margin-inline: auto; }
+  h1, h2 { font-family: var(--sign); line-height: .95; margin: 0; text-wrap: balance; }
+  h2 { font-size: clamp(2rem, 4.5vw, 2.75rem); font-weight: 700; line-height: 1; }
+
+  /* Bus side */
+  .bus { background: var(--danfo); }
+  .top { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; justify-content: space-between; padding-block: 1.25rem; font-weight: 600; }
+  .top nav { display: flex; gap: 1.25rem; }
+  .hero { display: grid; gap: 2.5rem 4rem; padding-block: clamp(1.5rem, 5vw, 4rem) 4rem; align-items: center; }
+  h1 { font-size: clamp(3.75rem, 11vw, 7.75rem); font-weight: 800; line-height: .84; letter-spacing: -.015em; }
+  h1 span { display: block; }
+  .hero p { max-width: 34ch; font-size: 1.25rem; margin: 1.75rem 0 0; }
+  .hero p + p { margin-top: .75rem; font-weight: 600; font-size: 1.0625rem; }
+  .stripes { height: 2.75rem; background: linear-gradient(var(--ink) 0 36%, transparent 36% 64%, var(--ink) 64%); }
+
+  /* Order slip */
+  .slip { background: var(--slip); padding: 1.5rem 1.5rem 1.75rem; width: 100%; max-width: 25rem; justify-self: center;
+    --tooth: .7rem; padding-bottom: calc(1.75rem + var(--tooth));
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--tooth)), 95% 100%, 90% calc(100% - var(--tooth)), 85% 100%, 80% calc(100% - var(--tooth)), 75% 100%, 70% calc(100% - var(--tooth)), 65% 100%, 60% calc(100% - var(--tooth)), 55% 100%, 50% calc(100% - var(--tooth)), 45% 100%, 40% calc(100% - var(--tooth)), 35% 100%, 30% calc(100% - var(--tooth)), 25% 100%, 20% calc(100% - var(--tooth)), 15% 100%, 10% calc(100% - var(--tooth)), 5% 100%, 0 calc(100% - var(--tooth))); }
+  .slip h2 { font-size: 1.75rem; }
+  .slip .note { color: var(--muted); font-size: 1rem; margin: .25rem 0 1rem; }
+  .slip table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .slip th { text-align: left; font-weight: 400; padding: .2rem 0; }
+  .slip td { text-align: right; padding: .2rem 0; }
+  .slip tfoot th, .slip tfoot td { border-top: 2px solid var(--ink); font: 700 1.75rem/1 var(--sign); padding-top: .75rem; }
+  .slip tbody tr:last-child > * { padding-bottom: .75rem; }
+  .answer { min-height: 5.2em; margin: 1.1rem 0 1rem; font-size: 1.0625rem; line-height: 1.45; }
+  .answer strong { font-weight: 600; }
+  .answer.stop strong { color: var(--pepper); }
+  .acts { display: flex; flex-wrap: wrap; gap: .6rem; }
+  button { font: 600 1rem/1 var(--text); min-height: 2.75rem; padding: .7rem 1rem; border: 2px solid var(--ink); border-radius: 0; background: transparent; color: var(--ink); cursor: pointer; }
+  button.yes { background: var(--ink); color: #fff; }
+  button:hover { background: var(--danfo); color: var(--ink); }
+  button[hidden] { display: none; }
+
+  /* The rest */
+  main > section { padding-block: clamp(3rem, 7vw, 5rem) 0; }
+  main > section:last-child { padding-bottom: clamp(3rem, 7vw, 5rem); }
+  main p { max-width: 62ch; }
+  .steps { list-style: none; margin: 2rem 0 0; padding: 0; display: grid; gap: 2.25rem; }
+  .steps li { display: grid; gap: .5rem 2.5rem; }
+  .steps p, .say p { margin: 0; }
+  .code { position: relative; background: var(--ink); color: #F6F1E3; min-width: 0; }
+  .code pre { margin: 0; padding: 1.1rem 1.25rem; overflow-x: auto; font: .9375rem/1.7 var(--code); }
+  .code button { display: block; margin: 0 0 .75rem 1.25rem; border-color: transparent; background: #3A3427; color: #fff; font-size: .9375rem; }
+  .code button:hover { background: var(--danfo); color: var(--ink); }
+  .code :focus-visible { outline-color: var(--danfo); outline-offset: -3px; }
+  p code, li code { box-decoration-break: clone; -webkit-box-decoration-break: clone; font: .9em var(--code); background: #fff; padding: .1em .3em; }
+  .limits { margin: 1.75rem 0 0; padding: 0; list-style: none; display: grid; gap: 1.25rem 3rem; }
+  .limits li { max-width: 46ch; }
+  .limits strong { font-weight: 600; }
+  footer { background: var(--ink); color: #F6F1E3; padding-block: 2.5rem; }
+  footer p { margin: 0 0 .75rem; max-width: 62ch; }
+  footer nav { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; }
+  footer :focus-visible { outline-color: var(--danfo); }
+
+  @media (min-width: 40rem) {
+    .code pre { padding-right: 6rem; }
+    .code button { position: absolute; top: .5rem; right: .5rem; margin: 0; }
+  }
+  @media (min-width: 56rem) {
+    .slip { justify-self: end; }
+    .hero { grid-template-columns: 1.25fr 1fr; }
+    .steps li { grid-template-columns: 1fr 1.6fr; align-items: start; }
+    .limits { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+</head>
+<body>
+<header class="bus">
+  <div class="wrap">
+    <div class="top">
+      <span>chowdeck-cli</span>
+      <nav aria-label="Main"><a href="#install">Install</a><a href="https://github.com/billmal071/chowdeck-cli">GitHub</a></nav>
+    </div>
+    <div class="hero">
+      <div>
+        <h1><span>Your agent orders.</span> <span>You say yes.</span></h1>
+        <p>A command and a skill that let your AI agent order food, groceries and medicine on Chowdeck. It shows you the full price first, and pays only when you agree.</p>
+        <p>Independent and open source. Not made by Chowdeck.</p>
+      </div>
+      <div class="slip" role="group" aria-labelledby="slip-title">
+        <h2 id="slip-title">Ready to order?</h2>
+        <p class="note">Try it. This is an example with made-up prices.</p>
+        <table>
+          <tbody>
+            <tr><th scope="row">1 jollof rice, with chicken</th><td>₦6,000</td></tr>
+            <tr><th scope="row"><span id="qty">2</span> water</th><td id="water">₦1,000</td></tr>
+            <tr><th scope="row">Delivery and service</th><td>₦1,200</td></tr>
+          </tbody>
+          <tfoot><tr><th scope="row">To pay</th><td id="total">₦8,200</td></tr></tfoot>
+        </table>
+        <p class="answer" id="answer" aria-live="polite">Your agent has the quote and is waiting for you. Nothing has been paid.</p>
+        <div class="acts">
+          <button type="button" class="yes" id="yes">Yes, order it</button>
+          <button type="button" id="more">Add a water</button>
+          <button type="button" id="again" hidden>Start again</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="stripes"></div>
+</header>
+
+<main class="wrap">
+  <section id="install">
+    <h2>Set it up once</h2>
+    <ol class="steps">
+      <li>
+        <p>Install the command. You need Node.js 20 or newer.</p>
+        <div class="code"><pre tabindex="0">git clone https://github.com/billmal071/chowdeck-cli
+cd chowdeck-cli
+npm install
+npm install -g .</pre></div>
+      </li>
+      <li>
+        <p>Sign in on Chowdeck’s own page, then pick where to deliver. Your agent never needs your phone number or code.</p>
+        <div class="code"><pre tabindex="0">chowdeck login
+chowdeck address list
+chowdeck address use ADDRESS_ID</pre></div>
+      </li>
+      <li>
+        <p>Teach your agent. This adds the skill to Claude Code. For Cursor and other agents, use <code>npx skills add billmal071/chowdeck-cli</code>.</p>
+        <div class="code"><pre tabindex="0">chowdeck skill install</pre></div>
+      </li>
+    </ol>
+  </section>
+
+  <section class="say">
+    <h2>Then just ask</h2>
+    <p style="margin-top:1rem">“Find me jollof rice nearby, under ₦6,000, and show me the total before ordering.”</p>
+  </section>
+
+  <section>
+    <h2>What keeps your money safe</h2>
+    <ul class="limits">
+      <li><strong>You approve one exact price.</strong> Change the food, address or payment method and it needs a new quote.</li>
+      <li><strong>You set the most it can spend.</strong> Orders over your limit are refused.</li>
+      <li><strong>It won’t order twice.</strong> If Chowdeck doesn’t answer, it stops and asks you to check, and never tries again by itself.</li>
+      <li><strong>Your sign-in is encrypted</strong> when your computer has a keychain to hold the key.</li>
+    </ul>
+    <p style="margin-top:1.75rem">Asking you first is an instruction to the agent, and an agent with full control of your terminal could ignore it. Keep its permission prompts on, and set a low limit.</p>
+  </section>
+
+  <section>
+    <h2>Still early</h2>
+    <p style="margin-top:1rem">Sign-in works with the real Chowdeck. Ordering has only been tested against a stand-in server, so check every quote before you say yes. Orders can’t be cancelled from here. Use the Chowdeck app or support for that.</p>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>chowdeck-cli is an independent open-source project. It is not made or endorsed by Chowdeck. It uses the server Chowdeck publishes for AI assistants.</p>
+    <nav aria-label="More">
+      <a href="https://github.com/billmal071/chowdeck-cli#readme">Documentation</a>
+      <a href="https://github.com/billmal071/chowdeck-cli/blob/main/skills/chowdeck/SKILL.md">The agent skill</a>
+      <a href="https://github.com/billmal071/chowdeck-cli/blob/main/docs/INSTALL.md#how-your-sign-in-is-stored">How your sign-in is stored</a>
+      <a href="https://github.com/billmal071/chowdeck-cli/issues">Report a problem</a>
+    </nav>
+  </div>
+</footer>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const naira = (n) => "₦" + n.toLocaleString("en-US");
+  let water = 2, quoted = true;
+  function draw(text, stop) {
+    $("qty").textContent = water;
+    $("water").textContent = naira(water * 500);
+    $("total").textContent = quoted ? naira(7200 + water * 500) : "New quote";
+    $("yes").textContent = quoted ? "Yes, order it" : "Get a new quote";
+    $("answer").className = stop ? "answer stop" : "answer";
+    $("answer").innerHTML = text;
+  }
+  const waiting = "Your agent has the quote and is waiting for you. Nothing has been paid.";
+  $("more").onclick = () => {
+    water++; quoted = false;
+    draw("<strong>The old price no longer counts.</strong> The order changed, so your agent has to get a new quote and ask you again.", true);
+  };
+  $("yes").onclick = () => {
+    if (!quoted) { quoted = true; return draw(waiting); }
+    draw("<strong>Ordered, for exactly " + naira(7200 + water * 500) + ".</strong> Your agent can now follow the delivery for you. (Nothing was really ordered here.)");
+    $("yes").hidden = $("more").hidden = true; $("again").hidden = false; $("again").focus();
+  };
+  $("again").onclick = () => {
+    water = 2; quoted = true; draw(waiting);
+    $("yes").hidden = $("more").hidden = false; $("again").hidden = true; $("yes").focus();
+  };
+  for (const box of document.querySelectorAll(".code")) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = "Copy";
+    b.onclick = async () => {
+      try { await navigator.clipboard.writeText(box.querySelector("pre").textContent); b.textContent = "Copied"; }
+      catch { b.textContent = "Select it"; getSelection().selectAllChildren(box.querySelector("pre")); }
+      setTimeout(() => (b.textContent = "Copy"), 1800);
+    };
+    box.append(b);
+  }
+</script>
+</body>
+</html>
