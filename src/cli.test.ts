@@ -261,3 +261,154 @@ test("the skill prints and installs without signing in", async () => {
     await fake.stop();
   }
 });
+
+test("whoami and logout work without a session and never call Chowdeck", async () => {
+  const { fake, ok } = await setup();
+  try {
+    process.env.CHOWDECK_TEST_NO_TOKEN = "1";
+    assert.match(await ok("whoami"), /not signed in \(production\); run `chowdeck login`/);
+    assert.deepEqual(JSON.parse(await ok("whoami", "--json")), { environment: "production", signed_in: false });
+    assert.match(await ok("logout"), /signed out of Chowdeck \(production\) on this computer/);
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    delete process.env.CHOWDECK_TEST_NO_TOKEN;
+    await fake.stop();
+  }
+});
+
+test("config shows the settings and only accepts a positive spend limit", async () => {
+  const { fake, run, ok } = await setup();
+  try {
+    const first = await ok("config");
+    assert.match(first, /delivery address: not set/);
+    assert.match(first, /payment: wallet/);
+    assert.match(first, /max spend per order: 15000/);
+    for (const bad of ["0", "-5", "lots"]) {
+      const r = await run("config", `--max-spend=${bad}`);
+      assert.equal(r.code, 1);
+      assert.match(r.err, /--max-spend must be a positive amount/);
+    }
+    await ok("config", "--max-spend", "2500");
+    assert.equal(JSON.parse(await ok("config", "--json")).max_spend, 2500);
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a card and a wallet split are sent to prepare_checkout, and changing payment drops the quote", async () => {
+  const { fake, run, ok } = await filledCart();
+  try {
+    assert.match(await ok("pay", "use", "card", "77", "--split-wallet"), /paying with card 77/);
+    assert.match(await ok("config"), /payment: card 77 \+ wallet/);
+    await ok("quote");
+    const withCard = fake.calls.filter((c) => c.name === "prepare_checkout").at(-1)!.args;
+    assert.equal(withCard.payment_method, "card");
+    assert.equal(String(withCard.payment_method_id), "77");
+    assert.equal(withCard.split_payment_with_wallet, true);
+
+    assert.match(await ok("pay", "use", "wallet"), /paying with wallet/);
+    assert.match((await run("order", "--confirm")).err, /no prepared checkout/);
+    await ok("quote");
+    const withWallet = fake.calls.filter((c) => c.name === "prepare_checkout").at(-1)!.args;
+    assert.equal(withWallet.payment_method, "wallet");
+    assert.equal("payment_method_id" in withWallet, false);
+    assert.equal("split_payment_with_wallet" in withWallet, false);
+    assert.equal(fake.calls.filter((c) => c.name === "confirm_checkout").length, 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("pay use needs a method, and a card needs its id", async () => {
+  const { fake, run } = await setup();
+  try {
+    for (const args of [["pay", "use"], ["pay", "use", "card"], ["pay", "use", "cash"], ["pay", "refund"]]) {
+      const r = await run(...args);
+      assert.equal(r.code, 1, args.join(" "));
+      assert.match(r.err, /usage: chowdeck pay/);
+    }
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a tip in naira and promo codes reach prepare_checkout; a tip that isn't an amount is refused", async () => {
+  const { fake, run, ok } = await filledCart();
+  try {
+    await ok("quote", "--tip", "200", "--promo", "CHOP10", "--promo", "FREEDEL");
+    const args = fake.calls.filter((c) => c.name === "prepare_checkout").at(-1)!.args;
+    assert.equal(args.tip, 20000);
+    assert.deepEqual(args.promo_codes, ["CHOP10", "FREEDEL"]);
+    for (const bad of ["-50", "plenty"]) {
+      const r = await run("quote", `--tip=${bad}`);
+      assert.equal(r.code, 1);
+      assert.match(r.err, /--tip must be a non-negative amount/);
+    }
+    assert.equal(fake.calls.filter((c) => c.name === "prepare_checkout").length, 1);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("notes are cut to 500 characters and sent with the cart", async () => {
+  const { fake, ok } = await filledCart();
+  try {
+    const saved = await ok("cart", "note", "--vendor", "no pepper", "--delivery", "g".repeat(600));
+    assert.match(saved, /notes saved\nvendor: no pepper\n/);
+    await ok("quote");
+    const sent = fake.calls.find((c) => c.name === "create_cart")!.args;
+    assert.equal(sent.customer_vendor_note, "no pepper");
+    assert.equal(sent.customer_delivery_note, "g".repeat(500));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("history is empty at first, then lists each order attempt and its result", async () => {
+  const { fake, ok } = await filledCart();
+  try {
+    assert.match(await ok("history"), /no orders yet/);
+    assert.deepEqual(JSON.parse(await ok("history", "--json")), []);
+    await ok("quote");
+    await ok("order", "--confirm");
+    const lines = (await ok("history")).trim().split("\n");
+    assert.ok(lines.length >= 2, "an attempt and a result are both logged");
+    assert.match(lines.at(-1)!, /order ord-1/);
+    const entries = JSON.parse(await ok("history", "--json")) as { at: string }[];
+    assert.equal(entries.length, lines.length);
+    assert.ok(entries.every((e) => !Number.isNaN(Date.parse(e.at))));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("an unknown command or a missing argument prints usage and calls nothing", async () => {
+  const { fake, run } = await setup();
+  try {
+    const unknown = await run("frobnicate");
+    assert.equal(unknown.code, 1);
+    assert.match(unknown.err, /unknown command "frobnicate"/);
+    const cases: [string[], RegExp][] = [
+      [["menu"], /usage: chowdeck menu VENDOR_ID/],
+      [["item", "501"], /usage: chowdeck item VENDOR_ID ITEM_ID/],
+      [["status"], /usage: chowdeck status ORDER_ID/],
+      [["timeline"], /usage: chowdeck timeline ORDER_ID/],
+      [["vouchers", "claim"], /usage: chowdeck vouchers claim CODE/],
+      [["vouchers", "burn"], /usage: chowdeck vouchers/],
+      [["address", "search"], /usage: chowdeck address search/],
+      [["address", "add", "place-1"], /usage: chowdeck address add PLACE_ID --name LABEL/],
+      [["address", "forget"], /usage: chowdeck address/],
+      [["cart", "empty"], /usage: chowdeck cart/],
+    ];
+    for (const [args, message] of cases) {
+      const r = await run(...args);
+      assert.equal(r.code, 1, args.join(" "));
+      assert.match(r.err, message, args.join(" "));
+    }
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    await fake.stop();
+  }
+});

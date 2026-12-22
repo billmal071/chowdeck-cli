@@ -10,7 +10,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (38 tests) |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (62 tests; line coverage 92%) |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
@@ -18,7 +18,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 | Saved sign-in | Encrypted with the key in the system keychain; verified with a real Linux keyring. macOS and Windows code is tested only with stand-ins for the system tools |
 | Sandbox | Registration is disabled; Chowdeck must provision an account (asked for on 2026-12-22 if the user sent the request). Until then use production for browsing and quotes only, with `config --max-spend 1` |
 | Cancel orders | Not possible: the MCP server has no cancellation tool |
-| CI and releases | GitHub Actions: `ci.yml` runs typecheck and tests on Node 20, 22 and 24 (Linux) and Node 22 (macOS, Windows), and checks the npm package's contents. `release.yml` publishes to npm when a GitHub release is published, through npm trusted publishing (no token in the repo); it can't work until the package exists on npm and the trusted publisher is added there. Dependabot updates npm and Actions weekly |
+| CI and releases | GitHub Actions: `ci.yml` runs typecheck and tests on Node 24 (Linux, macOS, Windows), fails below the coverage floors in `scripts/test.mjs`, and checks the npm package's contents. `release.yml` publishes to npm when a GitHub release is published, through npm trusted publishing (no token in the repo); it can't work until the package exists on npm and the trusted publisher is added there. Dependabot updates npm and Actions weekly |
 
 ## Key findings (2026-12-22)
 
@@ -40,10 +40,13 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 ## Decisions
 
-- **TypeScript**, Node 20+, no runtime dependencies (hand-written MCP and OAuth clients, Node's `fetch`).
+- **TypeScript**, Node 24+ (`.nvmrc`; decided 2026-12-22), no runtime dependencies (hand-written MCP and OAuth clients, Node's `fetch`).
 - **Local cart is the source of truth**; it is sent to Chowdeck in full on `quote`.
 - **Modifiers by ID** (`--modifier GROUP_ID:OPTION_ID`), because names can be ambiguous.
 - **Fail closed on money**: no identified payable total, no order.
+- **Test-driven** (decided 2026-12-22): a failing test comes before the code that makes it pass. `npm test` enforces coverage floors.
+- **Every change goes through a pull request and a code review before it is merged** (decided 2026-12-22), Dependabot's included. See `AGENTS.md`.
+- **Not yet tested:** `address search` and `address add`, `timeline`, and the voucher commands. Their replies have not been seen from the real server, so the fake server has no shape for them.
 - **Repo:** https://github.com/billmal071/chowdeck-cli (public, `main`). Commits are authored as `billmal071 <5255082+billmal071@users.noreply.github.com>` with no AI trailers, at the user's request. License MIT.
 
 ## Next steps
