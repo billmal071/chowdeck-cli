@@ -6,8 +6,16 @@ chowdeck-cli is a TypeScript command-line client for Chowdeck's official MCP ser
 
 ## Commands
 
+- Use Node 24 (`.nvmrc`; `fnm use` or `nvm use` picks it up).
 - `npm install` installs and builds. `npm run build` rebuilds into `dist/`.
-- `npm run typecheck` and `npm test` must both pass before you commit. Tests use a local fake Chowdeck server: no network, account or keychain.
+- `npm run typecheck` and `npm test` must both pass before you commit. Tests use a local fake Chowdeck server: no network, account or keychain. `npm test` also fails if coverage drops below the floors in `scripts/test.mjs`.
+
+## How we work
+
+- **Test first.** Write a test that fails for the right reason, watch it fail, then write the code that makes it pass. A bug fix starts with a test that reproduces the bug. Don't write the code first and the test after.
+- **Never lower a coverage floor to get a change through.** Raise the floors when coverage rises.
+- **Every change goes through a pull request,** including small ones and documentation. Don't push to `main`.
+- **A pull request is merged only after a code review** by someone other than its author, human or agent, with the outcome written on the pull request and every finding fixed or answered. CI must be green. This applies to Dependabot's pull requests too: read what changed and why before merging.
 
 ## Rules
 
