@@ -22,4 +22,17 @@ function shape(values, key, indent) {
   return line;
 }
 
-for (const file of process.argv.slice(2)) console.log(shape([JSON.parse(readFileSync(file, "utf8"))], basename(file), ""));
+for (const file of process.argv.slice(2)) {
+  let reply;
+  try {
+    const text = readFileSync(file, "utf8");
+    if (!text.trim()) throw new Error("it is empty, so the chowdeck command that wrote it failed; fix that error and run it again");
+    reply = JSON.parse(text);
+  } catch (e) {
+    // JSON.parse errors can quote the file, so don't repeat them.
+    console.error(`${file}: skipped, ${e instanceof SyntaxError ? "it is not valid JSON" : e.message}`);
+    process.exitCode = 1;
+    continue;
+  }
+  console.log(shape([reply], basename(file), ""));
+}
