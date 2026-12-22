@@ -1,0 +1,3 @@
+# Keep LF everywhere: the agent skill and scripts are read as text, and CRLF checkouts on Windows break them.
+* text=auto eol=lf
+*.png binary

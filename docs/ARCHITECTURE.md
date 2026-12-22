@@ -16,6 +16,7 @@ src/money.ts     minor units and formatting (NGN, GHS, XAF, XOF)
 src/testing/fakeChowdeck.ts   local fake of Chowdeck's OAuth and MCP servers for the tests
 skills/chowdeck/SKILL.md      instructions that teach an agent the ordering workflow
 scripts/build.mjs            clean build, and makes dist/cli.js executable
+scripts/test.mjs             builds, then runs every test file (works on Node 20, which has no test globs)
 scripts/shape.mjs            prints the structure of saved --json replies without the data
 docs/index.html, llms.txt     the project website (GitHub Pages serves docs/ at chowdeck.godofshinobi.dev)
 docs/oauth/client.json        the OAuth Client ID Metadata Document, served by GitHub Pages
