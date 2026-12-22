@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,10 +43,13 @@ test("browse: addresses, search, menu and an item's modifier ids", async () => {
   try {
     assert.match((await run("search", "jollof")).err, /no delivery address/);
     assert.match(await ok("address", "use", "11"), /delivering to Home \(11\)/);
-    assert.match(await ok("search", "jollof"), /501 {2}Mama Put \(restaurant\) {2}open/);
+    assert.match(await ok("search", "jollof"), /501 {2}Mama Put \(restaurant\) {2}open\n {4}11-21 min, delivery ₦550, minimum order ₦2,500, Yaba/);
     assert.match(await ok("menu", "501"), /301 {2}Jollof rice {2}₦4,500 {2}\[options\]/);
     const item = await ok("item", "501", "301");
-    assert.match(item, /group 9: Protein \(required, min 1, max 1\)/);
+    assert.match(item, /group 9: Protein \(required, choose 1\)/);
+    assert.match(item, /9:93 {3}Turkey {2}\+₦3,000 {2}\[sold out\]/);
+    assert.match(item, /may add Take-away pack: ₦200/);
+    assert.match(await ok("menu", "501"), /303 {2}Meat pie {2}₦900\n {2}304 {2}Zobo {2}₦800 {2}\[sold out\]/);
     assert.match(item, /--modifier 9:91 {3}Chicken {2}\+₦1,500/);
     assert.equal(fake.calls.find((c) => c.name === "search_vendors")?.args.address_id, 11);
   } finally {
@@ -58,7 +61,7 @@ test("cart add rejects unknown items and modifiers", async () => {
   const { fake, run } = await setup();
   try {
     assert.match((await run("cart", "add", "501", "999")).err, /not in vendor 501's in-stock catalog/);
-    assert.match((await run("cart", "add", "501", "301", "--modifier", "9:55")).err, /not an option of item 301/);
+    assert.match((await run("cart", "add", "501", "301", "--modifier", "9:55")).err, /not an option of Jollof rice/);
   } finally {
     await fake.stop();
   }
@@ -94,16 +97,37 @@ test("quote syncs the cart and prepares a checkout; order dry-runs, then confirm
   }
 });
 
-test("a required option missing is reported by Chowdeck at quote time", async () => {
+test("cart add enforces required options, stock and limits before anything reaches Chowdeck", async () => {
   const { fake, run, ok } = await setup();
   try {
-    await ok("address", "use", "11");
-    await ok("cart", "add", "501", "301");
-    assert.match((await run("quote")).err, /Protein is required/);
+    assert.match((await run("cart", "add", "501", "301")).err, /Jollof rice needs a choice for "Protein": Chicken \(9:91\), Beef \(9:92\)\. See/);
+    assert.match((await run("cart", "add", "501", "301", "--modifier", "9:91", "--modifier", "9:92")).err, /"Protein" allows at most 1 choice/);
+    assert.match((await run("cart", "add", "501", "301", "--modifier", "9:93")).err, /Turkey is sold out/);
+    assert.match((await run("cart", "add", "501", "304")).err, /Zobo is sold out/);
+    assert.match((await run("cart", "add", "501", "305", "2")).err, /limited to 1 per order/);
+    assert.match(await ok("cart", "add", "501", "303", "2"), /2x Meat pie {2}₦1,800\nabout ₦1,800 before packaging/);
+    assert.equal(fake.calls.some((c) => c.name === "create_cart"), false);
   } finally {
     await fake.stop();
   }
 });
+
+test("an empty wallet explains what to do, and payment options work without a quote", async () => {
+  const { fake, run, ok } = await filledCart({ emptyWallet: true });
+  try {
+    const r = await run("quote", "--json");
+    assert.equal(r.code, 1);
+    assert.match(r.err, /wallet is ₦1,800 short.*Nothing was ordered/);
+    assert.match(r.err, /"shortfall": 180000/);
+    assert.match(await ok("pay", "options"), /wallet {4}Chowdeck wallet/);
+    assert.equal(fake.calls.at(-1)!.args.amount, 700000);
+    assert.match((await run("order", "--confirm")).err, /no prepared checkout/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("the built command is executable", { skip: process.platform === "win32" }, () => accessSync(CLI, constants.X_OK));
 
 test("changing the cart after a quote invalidates it", async () => {
   const { fake, run, ok } = await filledCart();

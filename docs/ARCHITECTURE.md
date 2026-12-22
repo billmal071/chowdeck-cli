@@ -15,6 +15,7 @@ src/skill.ts     `chowdeck skill`: prints or installs the bundled agent skill
 src/money.ts     minor units and formatting (NGN, GHS, XAF, XOF)
 src/testing/fakeChowdeck.ts   local fake of Chowdeck's OAuth and MCP servers for the tests
 skills/chowdeck/SKILL.md      instructions that teach an agent the ordering workflow
+scripts/build.mjs            clean build, and makes dist/cli.js executable
 scripts/shape.mjs            prints the structure of saved --json replies without the data
 docs/index.html, llms.txt     the project website (GitHub Pages serves docs/ at chowdeck.godofshinobi.dev)
 docs/oauth/client.json        the OAuth Client ID Metadata Document, served by GitHub Pages
@@ -38,12 +39,12 @@ docs/oauth/client.json        the OAuth Client ID Metadata Document, served by G
 
 ## Ordering flow and safety
 
-1. `cart add` validates the item and each `--modifier GROUP_ID:OPTION_ID[:QTY]` against `get_vendor_catalog` and stores the line locally. Required option groups are enforced by Chowdeck when the cart is sent.
+1. `cart add` validates the item and each `--modifier GROUP_ID:OPTION_ID[:QTY]` against `get_vendor_catalog` and stores the line locally. It refuses sold-out items and choices, missing required choices and too many choices.
 2. `quote` sends the whole cart (`create_cart`, or `update_cart` with removed lines at quantity 0), refuses if Chowdeck's cart holds menu lines the CLI didn't send, then calls `prepare_checkout`. It stores `checkout_id`, `quote.fingerprint`, currency, expiry, the payable total and a hash of the cart, notes and address in `checkout.json`. Nothing is paid.
 3. `order` is a dry run. `order --confirm` checks: a prepared checkout exists; cart, notes and address hash unchanged; not expired; payable total identified; total within `max_spend`. It records `confirming` and logs the attempt before calling `confirm_checkout` with `checkout_id`, `fingerprint` and `confirmed: true`.
 4. Only an explicit refusal from Chowdeck (status "failed", 401, 403, 429) counts as a definite failure; a timeout, 5xx or unreadable reply is "unknown". A definite failure marks the checkout `failed` (quote again to retry). No reply marks it `unknown`: the CLI never retries and blocks quotes, orders and any cart, address or payment change until the user checks and runs `cart clear`.
 
-Display fields (names, prices, option groups, cart and order IDs) aren't named in Chowdeck's docs, so `fields.ts` looks them up across likely names, and `--json` always shows exactly what the server returned. Fields used for money decisions are read only from documented paths or a short list of payable-total keys; if none matches, ordering is refused.
+Menu, vendor and address fields come from real replies (see CONTEXT.md). Cart ID, order ID and the quote's amount names haven't been seen yet, so they are looked up across likely names, and `--json` always shows exactly what the server returned. If the payable total isn't found, ordering is refused.
 
 There is no cancel command because Chowdeck's MCP server has no cancellation or refund tool.
 

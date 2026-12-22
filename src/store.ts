@@ -24,6 +24,8 @@ export interface CartItem {
   pack_reference?: string;
   /** Display name, if known when the item was added. Never sent to the server. */
   label?: string;
+  /** Menu price of one unit with its options, in minor units, for estimates only. Never sent. */
+  unit_minor?: number;
 }
 
 export interface Cart {

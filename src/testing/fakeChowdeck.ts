@@ -12,35 +12,40 @@ export interface FakeOptions {
   omitTotal?: boolean;
   /** Menu item lines already in Chowdeck's cart that the CLI did not send. */
   extraServerItems?: number;
+  /** prepare_checkout refuses because the wallet is empty. */
+  emptyWallet?: boolean;
   /** How confirm_checkout behaves. */
   confirm?: "ok" | "fail" | "hang" | "http500" | "textError";
 }
 
+// Shaped like a real get_vendor_catalog reply (December 2026).
+const opt = (id: number, name: string, price: number, extra: object = {}) => ({ id, name, price, currency: "NGN", in_stock: true, is_active: true, ...extra });
+const item = (id: number, name: string, price: number, extra: object = {}) => ({ ...opt(id, name, price), discount_price: price, is_published: true, maximum_quantity: null as number | null, container_name: null as string | null, container_price: null as number | null, modifiers: [] as Group[], ...extra });
+type Group = { id: number; name: string; is_published: boolean; minimum_selection: number; maximum_selection: number; items: ReturnType<typeof opt>[] };
+
 const CATALOG = [
-  {
-    id: 301,
-    name: "Jollof rice",
-    price: 450000,
-    currency: "NGN",
-    modifier_groups: [
+  item(301, "Jollof rice", 450000, {
+    container_name: "Take-away pack",
+    container_price: 20000,
+    modifiers: [
       {
         id: 9,
         name: "Protein",
-        required: true,
-        min: 1,
-        max: 1,
-        modifiers: [
-          { id: 91, name: "Chicken", price: 150000 },
-          { id: 92, name: "Beef", price: 100000 },
-        ],
+        is_published: true,
+        minimum_selection: 1,
+        maximum_selection: 1,
+        items: [opt(91, "Chicken", 150000), opt(92, "Beef", 100000), opt(93, "Turkey", 300000, { in_stock: false })],
       },
     ],
-  },
-  { id: 302, name: "Water", price: 50000, currency: "NGN" },
+  }),
+  item(302, "Water", 50000),
+  item(303, "Meat pie", 120000, { discount_price: 90000 }),
+  item(304, "Zobo", 80000, { in_stock: false }),
+  item(305, "Birthday cake", 900000, { maximum_quantity: 1 }),
 ];
 
 const modPrice = (gid: number, mid: number) =>
-  CATALOG.flatMap((i) => i.modifier_groups ?? []).find((g) => g.id === gid)?.modifiers.find((m) => m.id === mid)?.price ?? 0;
+  CATALOG.flatMap((i) => i.modifiers).find((g) => g.id === gid)?.items.find((m) => m.id === mid)?.price ?? 0;
 
 export class FakeChowdeck {
   server!: Server;
@@ -145,7 +150,7 @@ export class FakeChowdeck {
       case "get_saved_addresses":
         return ok([{ id: 11, pretty_name: "Home", city: "Lekki", state: "Lagos", country: "NG", active: true }]);
       case "search_vendors":
-        return ok([{ id: 501, name: "Mama Put", vendor_type: "restaurant", is_open: true }]);
+        return ok([{ id: 501, name: "Mama Put", vendor_type: "restaurant", is_open: true, is_temporarily_unavailable: false, currency: "NGN", location: "Yaba", minimum_delivery_time: 11, maximum_delivery_time: 21, delivery_price: 55000, minimum_order_amount: 250000 }]);
       case "get_vendor_catalog":
         return ok(CATALOG, { meta: { has_more: false } });
       case "get_cart":
@@ -159,13 +164,14 @@ export class FakeChowdeck {
           this.cartItems = this.cartItems.filter((c) => JSON.stringify([c.item_id, c.modifiers ?? []]) !== key);
           if (it.quantity > 0) this.cartItems.push(it);
         }
-        // Required option groups are enforced by the server, as on Chowdeck.
-        if (this.cartItems.some((i) => i.item_id === 301 && !i.modifiers?.length)) return fail("Protein is required for Jollof rice");
         this.hasCart = true;
         const extra = Array.from({ length: this.opts.extraServerItems ?? 0 }, (_, n) => ({ item_id: 900 + n, type: "menu", quantity: 1 }));
         return ok({ id: "cart-1", items: [...this.cartItems, ...extra, { item_id: 44899, type: "container", quantity: 1 }] });
       }
+      case "get_payment_options":
+        return ok([{ type: "wallet", pretty_name: "Chowdeck wallet", is_current_active: true }]);
       case "prepare_checkout": {
+        if (this.opts.emptyWallet) return reply({ isError: true, structuredContent: { status: "failed", code: 400, message: "Insufficient funds in wallet", data: { shortfall: 180000, currency: "NGN" } } });
         const subtotal = this.cartItems.reduce((sum, i) => {
           const base = CATALOG.find((c) => c.id === i.item_id)?.price ?? 0;
           const mods = (i.modifiers ?? []).reduce((m, x) => m + modPrice(x.menu_group_id, x.id) * x.quantity, 0);

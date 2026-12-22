@@ -34,16 +34,35 @@ export function list(obj: unknown, ...paths: string[]): Record<string, unknown>[
 export const name = (o: unknown): string =>
   text(pick(o, "name", "pretty_name", "display_name", "title", "vendor_name", "description", "label"));
 
-export const price = (o: unknown): number | undefined => {
-  const v = pick(o, "price", "amount", "unit_price", "selling_price", "price_minor");
-  return typeof v === "number" && Number.isSafeInteger(v) ? v : undefined;
+const int = (o: unknown, key: string): number | undefined => {
+  const v = get(o, key);
+  return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
 };
 
-export const modifierGroups = (o: unknown): Record<string, unknown>[] =>
-  list(o, "modifier_groups", "modifiers", "menu_groups", "groups", "option_groups");
+/** What one unit costs now: the discounted price when there is one. */
+export const price = (o: unknown): number | undefined => {
+  const full = int(o, "price");
+  const now = int(o, "discount_price");
+  return full !== undefined && now !== undefined && now < full ? now : full;
+};
 
-export const groupOptions = (g: unknown): Record<string, unknown>[] =>
-  list(g, "modifiers", "options", "items", "choices");
+/** Packaging the vendor charges for with an item (Chowdeck calls it a container). */
+export const packaging = (o: unknown): { name: string; minor: number } | null => {
+  const minor = int(o, "container_price");
+  return minor ? { name: text(pick(o, "container_name")) || "packaging", minor } : null;
+};
+
+/** False when Chowdeck marks a menu item, group or option as sold out or switched off. */
+export const available = (o: unknown): boolean => !["in_stock", "is_active", "is_published"].some((k) => get(o, k) === false);
+
+export const modifierGroups = (o: unknown) => list(o, "modifiers").filter((g) => get(g, "is_published") !== false);
+export const groupOptions = (g: unknown) => list(g, "items");
+
+/** How many choices a group needs and allows; max is undefined when there is no limit. */
+export const groupRule = (g: unknown): { min: number; max?: number } => ({
+  min: int(g, "minimum_selection") ?? 0,
+  max: int(g, "maximum_selection") || undefined,
+});
 
 // Ordered so that a field explicitly about the amount to pay wins over a generic total.
 const PAYABLE_KEYS = [

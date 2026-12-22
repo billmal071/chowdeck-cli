@@ -4,7 +4,7 @@ Let your AI agent order from [Chowdeck](https://chowdeck.com): food, groceries a
 
 See [the website](https://chowdeck.godofshinobi.dev) for a quick look. You get a `chowdeck` command that works in any terminal, and a skill that teaches agents how to use it. It runs on Chowdeck's official MCP server. This is an independent project, not made by Chowdeck.
 
-> **Status: early.** Sign-in works against the real Chowdeck. Browsing, quoting and ordering are tested against a local stand-in server, and no real order has been placed with it yet. Check every quote before you confirm.
+> **Status: early.** Sign-in, search, menus, options and carts work on the real Chowdeck. No quote or order has gone all the way through there yet, only against a local stand-in server. Check every quote before you confirm.
 
 ## Install
 
@@ -85,6 +85,7 @@ chowdeck status ORDER_ID
 - **Spending limit:** orders over your limit (₦15,000 unless you change it) are refused, and so is any quote whose total can't be read with certainty.
 - **No double orders:** if Chowdeck doesn't answer a confirmation, it is never retried. New orders are blocked until you have checked what happened.
 - **Your sign-in is encrypted**, with its key in your system's keychain where there is one. [How it's stored](docs/INSTALL.md#how-your-sign-in-is-stored).
+- **Wallet payments need the money there first:** Chowdeck won't give a quote until your wallet covers the order.
 - **Know the limits:** asking you first is an instruction in the skill, and an agent with full shell access could ignore it. Keep your agent's permission prompts on for `chowdeck order`, and set a low spending limit.
 
 ## More
@@ -94,7 +95,7 @@ chowdeck status ORDER_ID
 - [Project status and decisions](docs/CONTEXT.md)
 - [The agent skill](skills/chowdeck/SKILL.md)
 
-To work on it: `npm run build`, `npm run typecheck`, and `npm test`, which needs no Chowdeck account.
+Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md). AI agents working on the code should read [AGENTS.md](AGENTS.md).
 
 ## License
 

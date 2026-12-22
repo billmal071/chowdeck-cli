@@ -2,9 +2,9 @@
 // chowdeck: order food on Chowdeck from the terminal, through Chowdeck's MCP server.
 // Every command prints JSON with --json. Nothing is paid for without `order --confirm`.
 import { parseArgs } from "node:util";
-import { addLine, cartHash, MAX_QTY, parseModifier, updateItems, wireItems } from "./cart.js";
+import { addLine, cartHash, checkLine, estimate, MAX_QTY, parseModifier, updateItems, wireItems } from "./cart.js";
 import { resolveEnv } from "./env.js";
-import { get, groupOptions, idArg, list, modifierGroups, name, pick, price, quoteTotal, text } from "./fields.js";
+import { available, get, groupOptions, groupRule, idArg, list, modifierGroups, name, packaging, pick, price, quoteTotal, text } from "./fields.js";
 import { ChowdeckError, McpClient } from "./mcp.js";
 import { formatMoney, toMinor } from "./money.js";
 import { accessToken, login, type Tokens } from "./oauth.js";
@@ -176,7 +176,7 @@ async function main(argv: string[]): Promise<void> {
       const vendors = list(p);
       const lines = vendors.map((vd) => {
         const products = list(vd, "products");
-        const head = `${text(pick(vd, "id"))}  ${name(vd)}${pick(vd, "vendor_type") ? ` (${text(pick(vd, "vendor_type"))})` : ""}${openLabel(vd)}`;
+        const head = `${text(pick(vd, "id"))}  ${name(vd)}${pick(vd, "vendor_type") ? ` (${text(pick(vd, "vendor_type"))})` : ""}${openLabel(vd)}${vendorFacts(vd)}`;
         return [head, ...products.slice(0, 5).map((pr) => `    ${text(pick(pr, "id"))}  ${name(pr)}${money(pr)}`)].join("\n");
       });
       return out(p, lines.length ? lines.join("\n") : "no results");
@@ -189,7 +189,7 @@ async function main(argv: string[]): Promise<void> {
       if (v.page) args.page = Number(v.page);
       const p = await api.call("get_vendor_catalog", args);
       const items = list(p);
-      const lines = items.map((it) => `  ${text(pick(it, "id"))}  ${name(it)}${money(it)}${modifierGroups(it).length ? "  [options]" : ""}`);
+      const lines = items.map((it) => `  ${text(pick(it, "id"))}  ${name(it)}${money(it)}${modifierGroups(it).length ? "  [options]" : ""}${available(it) ? "" : "  [sold out]"}`);
       const more = pick(p, "meta.has_more", "meta.next_page") ? "\n(more items: use --page)" : "";
       return out(p, (lines.length ? lines.join("\n") : "no in-stock items") + more);
     }
@@ -200,15 +200,14 @@ async function main(argv: string[]): Promise<void> {
       const groups = modifierGroups(it);
       const lines = [`${text(pick(it, "id"))}  ${name(it)}${money(it)}`];
       if (!groups.length) lines.push("no option groups: add it as it is");
+      const pack = packaging(it);
+      if (pack) lines.push(`the vendor may add ${pack.name}: ${formatMoney(pack.minor, text(pick(it, "currency")) || "NGN")}`);
       for (const g of groups) {
-        const rule = [
-          pick(g, "required", "is_required") ? "required" : "optional",
-          pick(g, "min", "min_selection", "minimum") !== undefined ? `min ${text(pick(g, "min", "min_selection", "minimum"))}` : "",
-          pick(g, "max", "max_selection", "maximum") !== undefined ? `max ${text(pick(g, "max", "max_selection", "maximum"))}` : "",
-        ].filter(Boolean);
-        lines.push(`group ${text(pick(g, "id"))}: ${name(g)} (${rule.join(", ")})`);
+        const { min, max } = groupRule(g);
+        const rule = min ? `required, choose ${min === max ? min : max ? `${min} to ${max}` : `at least ${min}`}` : `optional${max ? `, up to ${max}` : ""}`;
+        lines.push(`group ${text(pick(g, "id"))}: ${name(g)} (${rule})`);
         for (const o of groupOptions(g)) {
-          lines.push(`    --modifier ${text(pick(g, "id"))}:${text(pick(o, "id"))}   ${name(o)}${money(o, "+")}`);
+          lines.push(`    --modifier ${text(pick(g, "id"))}:${text(pick(o, "id"))}   ${name(o)}${money(o, "+")}${available(o) ? "" : "  [sold out]"}`);
         }
       }
       return out(it, lines.join("\n"));
@@ -295,8 +294,24 @@ async function main(argv: string[]): Promise<void> {
   }
 
   function openLabel(o: unknown): string {
-    const open = pick(o, "is_open", "open", "is_available", "available");
-    return typeof open === "boolean" ? (open ? "  open" : "  closed") : "";
+    if (get(o, "is_temporarily_unavailable") === true) return "  unavailable";
+    const open = get(o, "is_open");
+    if (typeof open !== "boolean") return "";
+    const when = text(get(o, "opening_time_text"));
+    return open ? "  open" : `  closed${when ? ` (${when})` : ""}`;
+  }
+
+  function vendorFacts(o: unknown): string {
+    const cur = text(get(o, "currency")) || "NGN";
+    const n = (key: string) => (typeof get(o, key) === "number" ? (get(o, key) as number) : undefined);
+    const [from, to, fee, least] = [n("minimum_delivery_time"), n("maximum_delivery_time"), n("delivery_price"), n("minimum_order_amount")];
+    const facts = [
+      from !== undefined && to !== undefined ? `${from}-${to} min` : "",
+      fee !== undefined ? `delivery ${formatMoney(fee, cur)}` : "",
+      least ? `minimum order ${formatMoney(least, cur)}` : "",
+      text(get(o, "location")),
+    ].filter(Boolean);
+    return facts.length ? `\n    ${facts.join(", ")}` : "";
   }
 
   async function findItem(vendor: string, itemId: string): Promise<Record<string, unknown>> {
@@ -382,7 +397,7 @@ async function main(argv: string[]): Promise<void> {
     };
     const show = (c: Cart) =>
       c.items.length
-        ? [`vendor: ${text(c.vendor_id)}`, ...c.items.map((i, n) => `  ${n + 1}. ${i.quantity}x ${i.label ?? `item ${i.item_id}`}${i.modifiers?.length ? ` [${i.modifiers.map((m) => `${m.menu_group_id}:${m.id}${m.quantity > 1 ? `x${m.quantity}` : ""}`).join(", ")}]` : ""}`)].join("\n")
+        ? [`vendor: ${text(c.vendor_id)}`, ...c.items.map((i, n) => `  ${n + 1}. ${i.quantity}x ${i.label ?? `item ${i.item_id}`}${i.modifiers?.length ? ` [${i.modifiers.map((m) => `${m.menu_group_id}:${m.id}${m.quantity > 1 ? `x${m.quantity}` : ""}`).join(", ")}]` : ""}${i.unit_minor !== undefined ? `  ${formatMoney(i.unit_minor * i.quantity, "NGN")}` : ""}`), ...(estimate(c) !== null ? [`about ${formatMoney(estimate(c)!, "NGN")} before packaging, delivery and fees; \`chowdeck quote\` gives the real total`] : [])].join("\n")
         : "the cart is empty";
     switch (sub) {
       case "add": {
@@ -392,22 +407,17 @@ async function main(argv: string[]): Promise<void> {
         if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QTY) throw new Error(`QTY must be 1 to ${MAX_QTY}`);
         const modifiers = (v.modifier ?? []).map(parseModifier);
         const item = await findItem(vendor, itemId);
-        const groups = modifierGroups(item);
-        for (const m of modifiers) {
-          const g = groups.find((x) => text(pick(x, "id")) === String(m.menu_group_id));
-          if (!g || !groupOptions(g).some((o) => text(pick(o, "id")) === String(m.id))) {
-            throw new Error(`modifier ${m.menu_group_id}:${m.id} is not an option of item ${itemId}; see \`chowdeck item ${vendor} ${itemId}\``);
-          }
-        }
+        const unit = checkLine(item, quantity, modifiers, `chowdeck item ${vendor} ${itemId}`);
         cart = addLine(cart, idArg(vendor), {
           item_id: idArg(itemId),
           quantity,
           ...(modifiers.length ? { modifiers } : {}),
           ...(v.pack ? { pack_reference: v.pack } : {}),
           label: name(item) || undefined,
+          ...(unit !== undefined ? { unit_minor: unit } : {}),
         });
         await changed(cart);
-        return out(cart, `added ${quantity}x ${name(item) || `item ${itemId}`}${groups.length && !modifiers.length ? "\nnote: this item has option groups; required choices are enforced when you quote" : ""}\n${show(cart)}`);
+        return out(cart, `added ${quantity}x ${name(item) || `item ${itemId}`}\n${show(cart)}`);
       }
       case "show":
       case undefined:
@@ -443,11 +453,11 @@ async function main(argv: string[]): Promise<void> {
     if (sub === "options") {
       const pending = await store.checkout();
       const currency = pending?.currency ?? "NGN";
-      const amount = v.amount !== undefined ? amountArg("--amount", v.amount, currency) : pending?.total_minor;
-      if (amount === undefined || amount === null) throw new Error("run `chowdeck quote` first or pass --amount");
+      const amount = v.amount !== undefined ? amountArg("--amount", v.amount, currency) : (pending?.total_minor ?? estimate(await store.cart()));
+      if (amount === null) throw new Error("add something to the cart first, or pass --amount");
       const p = await api.call("get_payment_options", { currency, amount });
       const opts = list(p, "data", "data.options", "data.payment_options");
-      const lines = opts.map((o) => `  ${text(pick(o, "method", "type", "payment_method"))}  ${text(pick(o, "id", "payment_method_id"))}  ${text(pick(o, "label", "masked_label", "name"))}`);
+      const lines = opts.map((o) => `  ${text(pick(o, "method", "type", "payment_method"))}  ${text(pick(o, "id", "payment_method_id"))}  ${text(pick(o, "pretty_name", "label", "masked_label", "name"))}`);
       return out(p, lines.length ? `${lines.join("\n")}\nchoose with: chowdeck pay use wallet | chowdeck pay use card PAYMENT_METHOD_ID` : JSON.stringify(p, null, 2));
     }
     if (sub === "use") {
@@ -509,7 +519,16 @@ async function main(argv: string[]): Promise<void> {
     }
     if (v.promo?.length) args.promo_codes = v.promo.slice(0, 10);
     if (v.tip !== undefined) args.tip = amountArg("--tip", v.tip);
-    const p = await api.call("prepare_checkout", args);
+    const p = await api.call("prepare_checkout", args).catch((e: unknown) => {
+      const short = e instanceof ChowdeckError ? get(e.payload, "data.shortfall") : undefined;
+      if (typeof short !== "number") throw e;
+      const cur = text(get((e as ChowdeckError).payload, "data.currency")) || "NGN";
+      throw new ChowdeckError(
+        `your Chowdeck wallet is ${formatMoney(short, cur)} short, and Chowdeck won't quote until it covers the order. Top it up in the Chowdeck app, or pay by card: \`chowdeck pay options\`, then \`chowdeck pay use card PAYMENT_METHOD_ID\`. Nothing was ordered`,
+        "prepare_checkout",
+        (e as ChowdeckError).payload,
+      );
+    });
     const checkoutId = pick(p, "data.checkout_id") as string | undefined;
     const quote = pick(p, "data.quote") as Record<string, unknown> | undefined;
     const fingerprint = text(get(quote, "fingerprint"));

@@ -2,7 +2,7 @@
 // (create_cart, or update_cart for an existing cart, zeroing lines removed since the last sync).
 import { createHash } from "node:crypto";
 import type { Cart, CartItem } from "./store.js";
-import { idArg } from "./fields.js";
+import { available, get, groupOptions, groupRule, idArg, modifierGroups, name, pick, price, text } from "./fields.js";
 
 export const MAX_QTY = 50;
 export const MAX_LINES = 100;
@@ -67,4 +67,46 @@ export function updateItems(cart: Cart) {
 export function cartHash(cart: Cart, addressId: string | number | null): string {
   const body = JSON.stringify({ v: cart.vendor_id, a: addressId, i: wireItems(cart), n: [cart.vendor_note ?? "", cart.delivery_note ?? ""] });
   return createHash("sha256").update(body).digest("hex");
+}
+
+/** Checks a line against the menu before it goes in the cart. Returns its unit price for estimates. */
+export function checkLine(item: unknown, quantity: number, modifiers: NonNullable<CartItem["modifiers"]>, itemCmd: string): number | undefined {
+  const label = name(item) || "this item";
+  if (!available(item)) throw new Error(`${label} is sold out`);
+  const most = get(item, "maximum_quantity");
+  if (typeof most === "number" && most > 0 && quantity > most) throw new Error(`${label} is limited to ${most} per order`);
+
+  const groups = modifierGroups(item);
+  let unit = price(item);
+  for (const m of modifiers) {
+    const g = groups.find((x) => text(pick(x, "id")) === String(m.menu_group_id));
+    const o = groupOptions(g).find((x) => text(pick(x, "id")) === String(m.id));
+    if (!g || !o) throw new Error(`modifier ${m.menu_group_id}:${m.id} is not an option of ${label}; see \`${itemCmd}\``);
+    if (!available(o)) throw new Error(`${name(o)} is sold out; choose another option from \`${itemCmd}\``);
+    if (modifiers.filter((x) => x.menu_group_id === m.menu_group_id && x.id === m.id).length > 1) {
+      throw new Error(`modifier ${m.menu_group_id}:${m.id} was given twice; use ${m.menu_group_id}:${m.id}:QTY`);
+    }
+    const extra = price(o);
+    unit = unit === undefined || extra === undefined ? undefined : unit + extra * m.quantity;
+  }
+  for (const g of groups) {
+    const picked = modifiers.filter((m) => String(m.menu_group_id) === text(pick(g, "id")));
+    const { min, max } = groupRule(g);
+    if (picked.reduce((n, m) => n + m.quantity, 0) < min) {
+      const choices = groupOptions(g).filter(available).map((o) => `${name(o)} (${text(pick(g, "id"))}:${text(pick(o, "id"))})`);
+      throw new Error(`${label} needs ${min === 1 ? "a choice" : `${min} choices`} for "${name(g)}": ${choices.slice(0, 12).join(", ")}${choices.length > 12 ? ", and more" : ""}. See \`${itemCmd}\``);
+    }
+    if (max !== undefined && picked.length > max) throw new Error(`"${name(g)}" allows at most ${max} choice${max === 1 ? "" : "s"}`);
+  }
+  return unit;
+}
+
+/** Items only, before packaging, delivery and fees; null when any line's price is unknown. */
+export function estimate(cart: Cart): number | null {
+  let sum = 0;
+  for (const i of cart.items) {
+    if (i.unit_minor === undefined) return null;
+    sum += i.unit_minor * i.quantity;
+  }
+  return cart.items.length ? sum : null;
 }

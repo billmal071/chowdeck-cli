@@ -8,10 +8,10 @@
     "chowdeck": "dist/cli.js"
   },
   "scripts": {
-    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc",
+    "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "prepare": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc",
-    "test": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && node --test \"dist/**/*.test.js\""
+    "prepare": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node --test \"dist/**/*.test.js\""
   },
   "engines": {
     "node": ">=20"

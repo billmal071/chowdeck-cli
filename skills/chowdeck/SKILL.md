@@ -13,12 +13,12 @@ If `chowdeck` is not found, ask the user to install it (https://github.com/billm
 
 1. **Signed in?** `chowdeck whoami --json`. If not, tell the user to run `chowdeck login` themselves: it opens Chowdeck's sign-in page in their browser. Never ask for their phone number, OTP or password.
 2. **Delivery address.** `chowdeck address list --json`, then `chowdeck address use ADDRESS_ID`. To add one: `chowdeck address search "QUERY"`, then `chowdeck address add PLACE_ID --name LABEL`, which is a dry run. Show the user what will be saved, and only after they agree run it again with `--confirm`.
-3. **Find a vendor.** `chowdeck search "QUERY" --json` (add `--type supermarket|pharmacy|...` or `--products`). Prefer vendors that are open.
-4. **Read the menu.** `chowdeck menu VENDOR_ID --json`. Items marked `[options]` have option groups.
-5. **Options.** For any item with options, run `chowdeck item VENDOR_ID ITEM_ID` and ask the user to choose for every required group. Never choose for them.
+3. **Find a vendor.** `chowdeck search "QUERY" --json` (add `--type supermarket|pharmacy|...` or `--products`). Prefer vendors that are open, and tell the user about a minimum order they may not reach.
+4. **Read the menu.** `chowdeck menu VENDOR_ID --json`. Items marked `[options]` have option groups; skip `[sold out]` ones. In JSON, `discount_price` is the current price when it is lower than `price`.
+5. **Options.** For any item with options, run `chowdeck item VENDOR_ID ITEM_ID` and ask the user to choose for every required group (in JSON, `minimum_selection` above 0 means required). Never choose for them.
 6. **Build the cart.** `chowdeck cart add VENDOR_ID ITEM_ID [QTY] --modifier GROUP_ID:OPTION_ID ...` (one `--modifier` per choice, using the IDs `item` prints). One vendor per cart.
-7. **Payment method.** Wallet is the default. To use a card: `chowdeck pay options --json` after a quote, then `chowdeck pay use card PAYMENT_METHOD_ID`.
-8. **Quote.** `chowdeck quote --json` sends the cart to Chowdeck and prepares a checkout. It pays nothing. The quote is authoritative: show the user every amount, the total to pay, the address and the payment method.
+7. **Payment method.** Wallet is the default. To use a saved card: `chowdeck pay options --json`, then `chowdeck pay use card PAYMENT_METHOD_ID`. Ask before switching.
+8. **Quote.** `chowdeck quote --json` sends the cart to Chowdeck and prepares a checkout. It pays nothing. If the wallet can't cover the order, Chowdeck refuses to quote and the error says how much is missing: tell the user, and let them top up or choose a card. The quote is authoritative: show the user every amount, the total to pay, the address and the payment method.
 9. **Get explicit approval.** Wait for a clear yes to that exact quote. Approval of an earlier request or a different total does not count.
 10. **Order.** `chowdeck order --confirm --json` places and pays for the order. Quotes expire after a few minutes; if it has expired, quote again and get approval again.
 11. **Track.** `chowdeck status ORDER_ID`, `chowdeck timeline ORDER_ID`, `chowdeck history`.
