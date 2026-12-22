@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { accessSync, constants, mkdtempSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { Session } from "./session.js";
 import { FakeChowdeck, type FakeOptions } from "./testing/fakeChowdeck.js";
 
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -17,7 +18,7 @@ async function setup(opts: FakeOptions = {}) {
       execFile(
         process.execPath,
         [CLI, ...args],
-        { env: { ...process.env, CHOWDECK_HOME: home, CHOWDECK_KEYCHAIN: "off", CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_ACCESS_TOKEN: process.env.CHOWDECK_TEST_NO_TOKEN ? "" : "at1", CHOWDECK_TIMEOUT_MS: "1500" } },
+        { env: { ...process.env, CHOWDECK_ENV: "production", CHOWDECK_HOME: home, CHOWDECK_KEYCHAIN: "off", CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_ACCESS_TOKEN: process.env.CHOWDECK_TEST_NO_TOKEN ? "" : "at1", CHOWDECK_TIMEOUT_MS: "1500" } },
         (err, out, errOut) => resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out, err: errOut }),
       );
     });
@@ -26,7 +27,7 @@ async function setup(opts: FakeOptions = {}) {
     assert.equal(r.code, 0, `chowdeck ${args.join(" ")} failed: ${r.err}`);
     return r.out;
   };
-  return { fake, run, ok };
+  return { fake, run, ok, home };
 }
 
 /** Address set, a jollof with chicken and two waters in the cart. */
@@ -262,6 +263,30 @@ test("the skill prints and installs without signing in", async () => {
   }
 });
 
+test("logout removes the saved sign-in, and whoami reports it before and after", async () => {
+  const { fake, ok, home } = await setup();
+  try {
+    process.env.CHOWDECK_TEST_NO_TOKEN = "1";
+    const dir = join(home, "production");
+    const now = Date.now();
+    await new Session(dir, null).save({ access_token: "at1", refresh_token: "rt1", expires_at: now + 3_600_000, issued_at: now, scope: "catalog:read" });
+    assert.equal(existsSync(join(dir, "tokens.json")), true);
+    const before = JSON.parse(await ok("whoami", "--json"));
+    assert.equal(before.signed_in, true);
+    assert.equal(before.scope, "catalog:read");
+    assert.equal(before.session_ends_by, new Date(now + 30 * 86_400_000).toISOString());
+    assert.match(await ok("whoami"), /signed in \(production\); session ends by .*\nstored: .*\nscopes: catalog:read/);
+
+    assert.match(await ok("logout"), /signed out of Chowdeck \(production\)/);
+    assert.equal(existsSync(join(dir, "tokens.json")), false);
+    assert.deepEqual(JSON.parse(await ok("whoami", "--json")), { environment: "production", signed_in: false });
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    delete process.env.CHOWDECK_TEST_NO_TOKEN;
+    await fake.stop();
+  }
+});
+
 test("whoami and logout work without a session and never call Chowdeck", async () => {
   const { fake, ok } = await setup();
   try {
@@ -304,7 +329,8 @@ test("a card and a wallet split are sent to prepare_checkout, and changing payme
     await ok("quote");
     const withCard = fake.calls.filter((c) => c.name === "prepare_checkout").at(-1)!.args;
     assert.equal(withCard.payment_method, "card");
-    assert.equal(String(withCard.payment_method_id), "77");
+    // Sent as typed. A real card has not been seen yet, so whether Chowdeck wants text or a number is unconfirmed.
+    assert.equal(withCard.payment_method_id, "77");
     assert.equal(withCard.split_payment_with_wallet, true);
 
     assert.match(await ok("pay", "use", "wallet"), /paying with wallet/);

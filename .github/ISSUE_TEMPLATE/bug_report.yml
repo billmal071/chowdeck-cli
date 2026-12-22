@@ -32,7 +32,7 @@ body:
     id: system
     attributes:
       label: System and Node version
-      placeholder: Ubuntu 24.04, Node 22.19
+      placeholder: Ubuntu 24.04, Node 24.2
     validations:
       required: true
   - type: dropdown
