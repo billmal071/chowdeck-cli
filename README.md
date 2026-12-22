@@ -13,7 +13,7 @@ See [the website](https://chowdeck.godofshinobi.dev) for a quick look. You get a
 
 ## Install
 
-You need [Node.js](https://nodejs.org) 20 or newer.
+You need [Node.js](https://nodejs.org) 24 or newer.
 
 ```bash
 git clone https://github.com/billmal071/chowdeck-cli
