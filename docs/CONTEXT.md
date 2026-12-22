@@ -10,7 +10,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (122 tests; line coverage 94%); see "Not yet tested" under Decisions |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (125 tests; line coverage 94%); see "Not yet tested" under Decisions |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
@@ -76,7 +76,9 @@ Do these on the computer that is signed in. A cloud session can't sign in.
      - `logout` can't end the sign-in at Chowdeck: its sign-in server names no revocation endpoint (public metadata read 2026-12-22). `logout` says so. If one appears, call it from `logout`.
      - Packaging (`container`) lines in Chowdeck's cart are counted and shown by `quote`, not limited: nothing in a real reply seen so far says how many to expect.
      - `pack_reference` is compared only when the cart names packs and the reply lists them. If Chowdeck renames packs, every quote with `--pack` is refused; read a real reply.
-     - After the last look at the checkout, `confirm_checkout` is sent at once, but a sign-in that expires in that instant is renewed first, which can wait for another command.
+     - After the last look at the checkout, `confirm_checkout` is sent at once, with two exceptions: a sign-in that expires in that instant is renewed first, and a 401 answer to the confirmation leads to a renewal and one resend (`src/mcp.ts`). Either can wait up to 90 s for another command that is renewing, so the confirmation could go out after `cart clear` stopped waiting. The resend is safe only because a 401 is refused before the request is processed.
+     - If the order log can't be written before sending and the checkout can't be put back either (a full disk), the checkout stays `confirming` with nothing sent; the error says to run `cart clear`. No test covers that second failure: the fake can't fail one write and not the one before it.
+     - A quote that waited for another quote uses the address and payment method read before the wait; if they changed, its result is thrown away at the end and it must be run again.
 3. **One small real order.** The user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
 4. **Update the status notes** in `README.md` ("Status: early") and `docs/index.html` ("Where it stands"), and the status table above.
 5. **Try the skill with a real agent** (`chowdeck skill install`) with the cap at 1: it should ask about required options, show the whole quote and stop for approval.

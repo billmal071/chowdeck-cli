@@ -732,7 +732,7 @@ async function main(argv: string[]): Promise<void> {
         : [];
     const cap = capMinor(currency);
     // Packaging is Chowdeck's to add, so it is not compared with the cart; say that it is there.
-    const packaging = serverLines.filter((l) => get(l, "type") === "container" && get(l, "quantity") !== 0).length;
+    const packaging = Math.max(...linesAt.map((path) => list(synced, path).filter((l) => get(l, "type") === "container" && get(l, "quantity") !== 0).length));
     const lines = [
       ...amountLines,
       packaging ? `packaging added by Chowdeck: ${packaging} line${packaging === 1 ? "" : "s"} (its cost is in the total)` : "",
@@ -790,12 +790,12 @@ async function main(argv: string[]): Promise<void> {
       assertFresh(); // waiting for the lock takes time
       await store.saveCheckout({ ...pending, state: "confirming", confirming_pid: process.pid, confirming_at: new Date().toISOString() });
     });
-    /** Records the result, unless the checkout is no longer this one (cleared, or a later order's). */
+    /** Records the result, unless the checkout is no longer this command's (cleared, or marked by another). */
     const settle = (result: PendingCheckout, emptyCart = false) =>
       store
         .lockCheckout(async () => {
           const now = await store.checkout();
-          if (now?.checkout_id !== pending.checkout_id || now.state !== "confirming") return;
+          if (now?.checkout_id !== pending.checkout_id || now.state !== "confirming" || now.confirming_pid !== process.pid) return;
           // The cart first: if the checkout then can't be saved it stays `confirming`, which blocks another order.
           if (emptyCart) await store.saveCart({ vendor_id: null, items: [], synced: [], synced_vendor_id: null });
           await store.saveCheckout(result);
@@ -824,8 +824,13 @@ async function main(argv: string[]): Promise<void> {
     try {
       await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
     } catch (e) {
-      await unmark();
-      throw new Error(`could not write the order log (${clean((e as Error).message)}), and an order is not placed without a record of the attempt; nothing was ordered`);
+      // What stopped the log (a full disk, say) may stop this too; nothing was sent either way.
+      const restored = await unmark().then(() => true, () => false);
+      throw new Error(
+        `could not write the order log (${clean((e as Error).message)}), and an order is not placed without a record of the attempt; nothing was ordered${
+          restored ? "" : ". The checkout could not be put back either: run `chowdeck cart clear` before ordering again"
+        }`,
+      );
     }
     let p: Record<string, unknown>;
     try {

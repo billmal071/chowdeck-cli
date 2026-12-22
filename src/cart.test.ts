@@ -91,6 +91,11 @@ test("packs are compared when Chowdeck's cart lists them", () => {
   const b = { item_id: 301, type: "menu", quantity: 2, pack_reference: "B" };
   assert.equal(cartMismatch(cart, [a, b]), null);
   assert.match(cartMismatch(cart, [{ ...a, quantity: 2 }, { ...b, quantity: 1 }])!, /item 301 in pack A: 1 here, 2 on Chowdeck/);
+  // Choices are compared within each pack, not across the whole cart.
+  const mixed: Cart = { vendor_id: 501, items: [{ item_id: 301, quantity: 1, pack_reference: "A", modifiers: [parseModifier("9:91")] }, { item_id: 301, quantity: 1, pack_reference: "B", modifiers: [parseModifier("9:92")] }], synced: [] };
+  const line = (pack: string, option: number) => ({ item_id: 301, type: "menu", quantity: 1, pack_reference: pack, modifiers: [{ id: option, menu_group_id: 9, quantity: 1 }] });
+  assert.equal(cartMismatch(mixed, [line("A", 91), line("B", 92)]), null);
+  assert.match(cartMismatch(mixed, [line("A", 92), line("B", 91)])!, /item 301 in pack A/);
   // A reply that names no packs can only be compared by item and quantity.
   assert.equal(cartMismatch(cart, [{ item_id: 301, type: "menu", quantity: 3 }]), null);
   // Packs are Chowdeck's to name when this cart uses none.

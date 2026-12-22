@@ -17,21 +17,22 @@ const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 async function setup(opts: FakeOptions = {}) {
   const fake = await new FakeChowdeck(opts).start();
   const home = mkdtempSync(join(tmpdir(), "chowdeck-cli-"));
-  const run = (...args: string[]) =>
+  const runWith = (extra: Record<string, string>, ...args: string[]) =>
     new Promise<{ code: number; out: string; err: string }>((resolve) => {
       execFile(
         process.execPath,
         [CLI, ...args],
-        { env: { ...process.env, CHOWDECK_ENV: "production", CHOWDECK_HOME: home, CHOWDECK_KEYCHAIN: "off", CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_ACCESS_TOKEN: process.env.CHOWDECK_TEST_NO_TOKEN ? "" : "at1", CHOWDECK_TIMEOUT_MS: "1500" } },
+        { env: { ...process.env, CHOWDECK_ENV: "production", CHOWDECK_HOME: home, CHOWDECK_KEYCHAIN: "off", CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_ACCESS_TOKEN: process.env.CHOWDECK_TEST_NO_TOKEN ? "" : "at1", CHOWDECK_TIMEOUT_MS: "1500", ...extra } },
         (err, out, errOut) => resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out, err: errOut }),
       );
     });
+  const run = (...args: string[]) => runWith({}, ...args);
   const ok = async (...args: string[]) => {
     const r = await run(...args);
     assert.equal(r.code, 0, `chowdeck ${args.join(" ")} failed: ${r.err}`);
     return r.out;
   };
-  return { fake, run, ok, home };
+  return { fake, run, runWith, ok, home };
 }
 
 /** Address set, a jollof with chicken and two waters in the cart. */
@@ -1065,7 +1066,7 @@ test("a cart cleared before the confirmation is sent stops the order, and once s
     // Stand in for a command that has waited more than two minutes to send (sign-in lock, slow network).
     writeFileSync(file, JSON.stringify({ ...state(home, "checkout.json"), confirming_at: new Date(Date.now() - 600_000).toISOString() }));
   };
-  const cleared = await filledCart({ initDelayMs: 700 });
+  const cleared = await filledCart({ initDelayMs: 1200 }); // time for `cart clear` to run meanwhile
   try {
     await cleared.ok("quote");
     const ordering = cleared.run("order", "--confirm");
@@ -1144,5 +1145,65 @@ test("every list of lines in Chowdeck's cart reply is checked, and packaging lin
     assert.equal(JSON.parse(await usual.ok("quote", "--json")).packaging_lines, 1);
   } finally {
     await usual.fake.stop();
+  }
+});
+
+test("a result is never written over another command's confirmation of the same checkout", async () => {
+  const taken = await filledCart({ confirmDelayMs: 1000 });
+  try {
+    await taken.ok("quote");
+    const ordering = taken.run("order", "--confirm");
+    await sent(taken.fake);
+    // Stand in for another command that has since marked the same checkout as its own.
+    const theirs = { ...state(taken.home, "checkout.json"), confirming_pid: process.pid };
+    writeFileSync(join(taken.home, "production", "checkout.json"), JSON.stringify(theirs));
+    assert.match((await ordering).out, /order id: ord-1/);
+    assert.deepEqual(state(taken.home, "checkout.json"), theirs);
+  } finally {
+    await taken.fake.stop();
+  }
+  const early = await filledCart();
+  try {
+    await early.ok("quote");
+    early.fake.opts.initDelayMs = 1200;
+    const ordering = early.run("order", "--confirm");
+    await until(early.home, "confirming");
+    const theirs = { ...state(early.home, "checkout.json"), confirming_pid: process.pid };
+    writeFileSync(join(early.home, "production", "checkout.json"), JSON.stringify(theirs));
+    const r = await ordering;
+    assert.match(r.err, /cleared or changed before the confirmation was sent; nothing was ordered/);
+    assert.equal(confirms(early.fake), 0);
+    assert.deepEqual(state(early.home, "checkout.json"), theirs, "the other command's mark is left alone");
+  } finally {
+    await early.fake.stop();
+  }
+});
+
+test("a quote that expires while the command signs in is not sent, and is a definite failure", async () => {
+  const { fake, runWith, ok, home } = await filledCart();
+  try {
+    fake.opts.expiresAt = new Date(Date.now() + 21_000).toISOString(); // 6 s before it counts as expired
+    await ok("quote");
+    fake.opts.initDelayMs = 7000;
+    const r = await runWith({ CHOWDECK_TIMEOUT_MS: "20000" }, "order", "--confirm");
+    assert.match(readFileSync(join(home, "production", "orders.jsonl"), "utf8"), /confirm_attempt/, "it was still valid when the command started");
+    assert.match(r.err, /the quote has expired; run `chowdeck quote` again\. No order was confirmed/);
+    assert.equal(confirms(fake), 0);
+    assert.equal(state(home, "checkout.json").state, "failed");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("cart clear waits at least as long as a request may take", async () => {
+  const { fake, runWith, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    const sentAt = new Date(Date.now() - 150_000).toISOString(); // over two minutes ago
+    writeFileSync(join(home, "production", "checkout.json"), JSON.stringify({ ...state(home, "checkout.json"), state: "confirming", confirming_pid: process.pid, confirming_at: sentAt }));
+    assert.match((await runWith({ CHOWDECK_TIMEOUT_MS: "200000" }, "cart", "clear")).err, /is still confirming an order/);
+    assert.match(await ok("cart", "clear"), /the previous checkout was confirming/);
+  } finally {
+    await fake.stop();
   }
 });
