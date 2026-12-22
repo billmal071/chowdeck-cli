@@ -4,8 +4,6 @@ Needs Node 20 or newer.
 
 ## 1. Install the CLI
 
-**Option A: from a clone (simplest, and easy to update with `git pull`)**
-
 ```bash
 git clone https://github.com/billmal071/chowdeck-cli
 cd chowdeck-cli
@@ -13,27 +11,34 @@ npm install          # also builds, via the `prepare` script
 npm install -g .     # puts `chowdeck` on your PATH, linked to this folder
 ```
 
-Keep the clone in place: the global command points at it. After `git pull`, run `npm install` again to rebuild.
+Keep the clone in place: the global command points at it. After `git pull`, run `npm install` again. For a standalone copy instead, run `npm pack` and `npm install -g ./chowdeck-cli-*.tgz`.
 
-**Option B: standalone copy (no link to the clone)**
+Don't install straight from GitHub with `npm install -g github:billmal071/chowdeck-cli`: with npm 10.9 it links to a temporary clone that is deleted afterwards.
 
-```bash
-cd chowdeck-cli && npm install && npm pack
-npm install -g ./chowdeck-cli-0.1.0.tgz
-```
-
-Check it works:
+## 2. Sign in
 
 ```bash
-chowdeck --help
-chowdeck search burger     # uses the mock provider, no real orders
+chowdeck login             # production
+chowdeck login --sandbox   # Chowdeck's test environment
 ```
 
-Don't install straight from GitHub with `npm install -g github:billmal071/chowdeck-cli`: with the npm version tested (10.9) it links to a temporary clone that is deleted afterwards.
+This opens Chowdeck's sign-in and consent page in your browser and waits for it on `http://127.0.0.1:53682/callback`. Run it on the computer whose browser you use. The session lasts up to 30 days (access tokens renew automatically); `chowdeck logout` forgets it on this computer.
 
-## 2. Install the skill so your agent knows how to use it
+The CLI identifies itself to Chowdeck with the document at `https://billmal071.github.io/chowdeck-cli/oauth/client.json` (from `docs/oauth/client.json`). It must be live for sign-in to work: in the repository's GitHub settings, **Pages → Build and deployment → Deploy from a branch → `main` / `/docs`**.
 
-The skill is `skills/chowdeck/SKILL.md`. The agent runs `chowdeck` in a shell, so make sure `chowdeck --help` works in the shell the agent uses.
+## 3. Choose an address and payment
+
+```bash
+chowdeck address list
+chowdeck address use ADDRESS_ID
+chowdeck config --max-spend 15000   # per-order cap in naira (the default)
+```
+
+Payment defaults to your Chowdeck wallet. To use a saved card, quote once, then run `chowdeck pay options` and `chowdeck pay use card PAYMENT_METHOD_ID`.
+
+## 4. Install the skill so your agent knows how to use it
+
+The skill is `skills/chowdeck/SKILL.md`. The agent runs `chowdeck` in a shell, so make sure `chowdeck --help` works in the shell the agent uses, and sign in yourself first.
 
 - **Claude Code (all projects):**
   ```bash
@@ -43,29 +48,8 @@ The skill is `skills/chowdeck/SKILL.md`. The agent runs `chowdeck` in a shell, s
 - **Claude Code (one project):** copy it to `.claude/skills/chowdeck/SKILL.md` inside that project.
 - **Other agents:** it is plain markdown instructions. Paste it into the agent's instructions or rules file.
 
-Then ask the agent something like "find me jollof rice and build a cart". Because the default provider is a mock, it is safe to try.
-
-## 3. Settings
-
-```bash
-chowdeck config --address "12 Admiralty Way, Lekki" --max-spend 15000
-```
-
-The spend cap (₦ per order) and a delivery address are required before `quote` or `order`.
-
-## 4. Use the real Chowdeck site (web provider)
-
-```bash
-export CHOWDECK_PROVIDER=web
-```
-
-The web provider drives a real browser. It needs one of:
-
-- Playwright's Chromium: from the clone, run `npx playwright install chromium`, or
-- your own Chrome/Chromium: `export CHOWDECK_BROWSER_PATH=/path/to/chrome`.
-
-Then search, menus, cart and subtotal quotes work, no login needed. For a logged-in session, run `chowdeck login` and sign in yourself in the window that opens. Ordering itself is not implemented yet; see [CONTEXT.md](CONTEXT.md) for what's left.
+Try it in the sandbox first: `export CHOWDECK_ENV=sandbox`.
 
 ## Where data lives
 
-`~/.config/chowdeck` (or `$CHOWDECK_HOME`): settings, cart, order log, remembered address and the browser profile. The profile holds a logged-in session, so keep that folder private. To remove everything: `npm uninstall -g chowdeck-cli`, delete that folder and delete `~/.claude/skills/chowdeck`.
+`~/.config/chowdeck/<production|sandbox>/` (or `$CHOWDECK_HOME`): `tokens.json` (your session), `settings.json`, `cart.json`, `checkout.json` (the last prepared quote) and `orders.jsonl` (order log). Keep the folder private. To remove everything: `npm uninstall -g chowdeck-cli`, delete that folder and `~/.claude/skills/chowdeck`.

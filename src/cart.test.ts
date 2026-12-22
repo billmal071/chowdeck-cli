@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { addLine, cartHash, parseModifier, updateItems, wireItems } from "./cart.js";
+import { quoteTotal } from "./fields.js";
+import { formatMoney, toMinor } from "./money.js";
+import type { Cart } from "./store.js";
+
+const empty = (): Cart => ({ vendor_id: null, items: [], synced: [] });
+
+test("modifiers parse as GROUP:OPTION[:QTY] with numeric ids", () => {
+  assert.deepEqual(parseModifier("9:91"), { menu_group_id: 9, id: 91, quantity: 1 });
+  assert.deepEqual(parseModifier("9:91:2"), { menu_group_id: 9, id: 91, quantity: 2 });
+  assert.throws(() => parseModifier("Chicken"), /GROUP_ID:OPTION_ID/);
+  assert.throws(() => parseModifier("9:91:0"), /1 to 50/);
+});
+
+test("identical lines merge; different modifiers stay separate", () => {
+  let c = addLine(empty(), 501, { item_id: 301, quantity: 1, modifiers: [parseModifier("9:91")] });
+  c = addLine(c, 501, { item_id: 301, quantity: 2, modifiers: [parseModifier("9:91")] });
+  c = addLine(c, 501, { item_id: 301, quantity: 1, modifiers: [parseModifier("9:92")] });
+  assert.equal(c.items.length, 2);
+  assert.equal(c.items[0]!.quantity, 3);
+  assert.throws(() => addLine(c, 777, { item_id: 1, quantity: 1 }), /another vendor/);
+});
+
+test("cart lines go out as type menu, and removed lines are zeroed only for the same vendor", () => {
+  const c: Cart = { vendor_id: 501, items: [{ item_id: 302, quantity: 1, label: "Water" }], synced: [{ item_id: 301, quantity: 2 }], synced_vendor_id: 501 };
+  assert.deepEqual(wireItems(c), [{ item_id: 302, type: "menu", quantity: 1 }]);
+  assert.deepEqual(updateItems(c), [{ item_id: 302, type: "menu", quantity: 1 }, { item_id: 301, type: "menu", quantity: 0 }]);
+  assert.equal(updateItems({ ...c, synced_vendor_id: 999 }).length, 1);
+});
+
+test("the quote hash changes with the cart, notes or address", () => {
+  const c: Cart = { vendor_id: 501, items: [{ item_id: 302, quantity: 1 }], synced: [] };
+  const h = cartHash(c, 11);
+  assert.equal(cartHash({ ...c, items: [{ item_id: 302, quantity: 1, label: "renamed" }] }, 11), h, "labels are local only");
+  assert.notEqual(cartHash({ ...c, items: [{ item_id: 302, quantity: 2 }] }, 11), h);
+  assert.notEqual(cartHash(c, 12), h);
+  assert.notEqual(cartHash({ ...c, delivery_note: "gate 2" }, 11), h);
+});
+
+test("the payable total is found only under known keys, preferring payable over total", () => {
+  assert.deepEqual(quoteTotal({ amounts: { subtotal: 100, total: 900, payable: 500 } }), { minor: 500, key: "amounts.payable" });
+  assert.deepEqual(quoteTotal({ amounts: { total: 900 } }), { minor: 900, key: "amounts.total" });
+  assert.equal(quoteTotal({ amounts: { subtotal: 100, delivery_fee: 50 } }), null);
+  assert.equal(quoteTotal({ amounts: { payable: 12.5 } }), null);
+});
+
+test("money is in minor units per currency", () => {
+  assert.equal(formatMoney(100000, "NGN"), "₦1,000");
+  assert.equal(formatMoney(150050, "NGN"), "₦1,500.50");
+  assert.equal(formatMoney(5000, "XOF"), "XOF 5,000");
+  assert.equal(toMinor(15000, "NGN"), 1500000);
+  assert.equal(toMinor(15000, "XAF"), 15000);
+});

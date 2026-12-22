@@ -1,57 +1,116 @@
-// Keeps the cart, settings and order audit log on disk.
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+// Local state under $CHOWDECK_HOME (default ~/.config/chowdeck), one folder per environment.
+// tokens.json holds the OAuth session: keep this folder private.
+import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Cart, Order } from "./provider.js";
+import type { EnvName } from "./env.js";
+
+export const root = process.env.CHOWDECK_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "chowdeck");
 
 export interface Settings {
-  address: string;
-  max_spend: number; // naira per order
+  address_id: string | number | null;
+  address_label: string;
+  payment: { method: "wallet" | "card"; payment_method_id?: string; split_payment_with_wallet?: boolean };
+  /** Per-order cap in major units of the quote's currency (₦ for NGN). */
+  max_spend: number;
 }
 
-export const dir = process.env.CHOWDECK_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "chowdeck");
+export interface CartItem {
+  item_id: string | number;
+  quantity: number;
+  modifiers?: { id: string | number; menu_group_id: string | number; quantity: number }[];
+  pack_reference?: string;
+  /** Display name, if known when the item was added. Never sent to the server. */
+  label?: string;
+}
 
-async function read<T>(name: string, fallback: T): Promise<T> {
-  try {
-    return { ...fallback, ...JSON.parse(await readFile(join(dir, name), "utf8")) };
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return fallback;
-    throw e;
+export interface Cart {
+  vendor_id: string | number | null;
+  items: CartItem[];
+  /** Item keys sent in the last sync, so removed items can be zeroed on the server. */
+  synced: CartItem[];
+  synced_vendor_id?: string | number | null;
+  vendor_note?: string;
+  delivery_note?: string;
+}
+
+export type CheckoutState = "prepared" | "confirming" | "confirmed" | "failed" | "unknown";
+
+export interface PendingCheckout {
+  state: CheckoutState;
+  checkout_id: string;
+  fingerprint: string;
+  expires_at: string | null;
+  currency: string;
+  /** Payable total in minor units, or null when the quote's total field could not be identified. */
+  total_minor: number | null;
+  cart_hash: string;
+  address_id: string | number;
+  prepared_at: string;
+  quote: unknown;
+  order_id?: string | number | null;
+  error?: string;
+}
+
+export class Store {
+  readonly dir: string;
+  constructor(env: EnvName) {
+    this.dir = join(root, env);
+  }
+
+  private async read<T>(name: string, fallback: T): Promise<T> {
+    try {
+      return { ...fallback, ...JSON.parse(await readFile(join(this.dir, name), "utf8")) };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+      throw e;
+    }
+  }
+
+  private async write(name: string, value: unknown): Promise<void> {
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    await writeFile(join(this.dir, name), JSON.stringify(value, null, 2), { mode: 0o600 });
+  }
+
+  settings = () =>
+    this.read<Settings>("settings.json", {
+      address_id: null,
+      address_label: "",
+      payment: { method: "wallet" },
+      max_spend: 15000,
+    });
+  saveSettings = (s: Settings) => this.write("settings.json", s);
+
+  cart = () => this.read<Cart>("cart.json", { vendor_id: null, items: [], synced: [] });
+  saveCart = (c: Cart) => this.write("cart.json", c);
+
+  checkout = async (): Promise<PendingCheckout | null> => {
+    const c = await this.read<Partial<PendingCheckout>>("checkout.json", {});
+    return c.checkout_id ? (c as PendingCheckout) : null;
+  };
+  saveCheckout = (c: PendingCheckout) => this.write("checkout.json", c);
+  clearCheckout = () => rm(join(this.dir, "checkout.json"), { force: true });
+
+  tokens = async <T>(): Promise<T | null> => {
+    const t = await this.read<Record<string, unknown>>("tokens.json", {});
+    return Object.keys(t).length ? (t as T) : null;
+  };
+  saveTokens = (t: unknown) => this.write("tokens.json", t);
+  clearTokens = () => rm(join(this.dir, "tokens.json"), { force: true });
+
+  /** Append-only log of every order attempt and result. */
+  async log(entry: Record<string, unknown>): Promise<void> {
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    await appendFile(join(this.dir, "orders.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", { mode: 0o600 });
+  }
+
+  async history(): Promise<Record<string, unknown>[]> {
+    try {
+      const text = await readFile(join(this.dir, "orders.jsonl"), "utf8");
+      return text.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw e;
+    }
   }
 }
-
-async function write(name: string, value: unknown): Promise<void> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await writeFile(join(dir, name), JSON.stringify(value, null, 2), { mode: 0o600 });
-}
-
-export const loadSettings = () => read<Settings>("settings.json", { address: "", max_spend: 15000 });
-export const saveSettings = (s: Settings) => write("settings.json", s);
-export const loadCart = () => read<Cart>("cart.json", { vendor_id: "", lines: [] });
-export const saveCart = (c: Cart) => write("cart.json", c);
-
-export async function appendOrder(o: Order): Promise<void> {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  await appendFile(join(dir, "orders.jsonl"), JSON.stringify(o) + "\n", { mode: 0o600 });
-}
-
-export async function history(): Promise<Order[]> {
-  try {
-    const text = await readFile(join(dir, "orders.jsonl"), "utf8");
-    return text.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Order);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw e;
-  }
-}
-
-/** Browser profile that holds the logged-in Chowdeck session. */
-export const profileDir = () => join(dir, "browser-profile");
-
-/** Which address the web provider last selected on chowdeck.com (avoids re-selecting it every run). */
-export interface WebState {
-  requested: string;
-  resolved: string;
-}
-export const loadWebState = () => read<WebState>("web-state.json", { requested: "", resolved: "" });
-export const saveWebState = (w: WebState) => write("web-state.json", w);

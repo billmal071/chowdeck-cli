@@ -1,209 +1,599 @@
 #!/usr/bin/env node
-// chowdeck: browse and order food from the command line. Add --json to any command.
+// chowdeck: order food on Chowdeck from the terminal, through Chowdeck's MCP server.
+// Every command prints JSON with --json. Nothing is paid for without `order --confirm`.
 import { parseArgs } from "node:util";
-import { MockProvider } from "./mock.js";
-import { WebProvider, isLoggedIn, login } from "./web.js";
-import { resolveOptions } from "./options.js";
-import type { Cart, OptionGroup, Provider } from "./provider.js";
-import * as store from "./store.js";
+import { addLine, cartHash, MAX_QTY, parseModifier, updateItems, wireItems } from "./cart.js";
+import { resolveEnv } from "./env.js";
+import { get, groupOptions, idArg, list, modifierGroups, name, pick, price, quoteTotal, text } from "./fields.js";
+import { ChowdeckError, McpClient } from "./mcp.js";
+import { formatMoney, toMinor } from "./money.js";
+import { accessToken, login, type Tokens } from "./oauth.js";
+import { Store, type Cart, type PendingCheckout } from "./store.js";
 
-const usage = `chowdeck - order food from the terminal
+const usage = `chowdeck - order food on Chowdeck from the terminal
 
-Usage:
-  chowdeck login | whoami          (web provider only)
-  chowdeck config [--address ADDR] [--max-spend NAIRA]
-  chowdeck search [QUERY]
-  chowdeck menu VENDOR_ID
-  chowdeck options VENDOR_ID ITEM_ID
-  chowdeck cart add VENDOR_ID ITEM_ID [QTY] [--option "Group=Choice"]...
-  chowdeck cart show | clear
-  chowdeck quote
-  chowdeck order [--confirm]
-  chowdeck status ORDER_ID
-  chowdeck history
+Account
+  chowdeck login | logout | whoami
+  chowdeck config [--max-spend AMOUNT]
 
-Add --json to any command for machine-readable output.
-Orders are a dry run unless --confirm is passed.
-Set CHOWDECK_PROVIDER=web to use chowdeck.com (default: mock, no real orders).`;
+Delivery address (required before searching)
+  chowdeck address list | use ADDRESS_ID
+  chowdeck address search "QUERY"
+  chowdeck address add PLACE_ID --name LABEL [--house-number N] [--floor F] [--direction TEXT] [--tag T] [--confirm]
 
-const useWeb = process.env.CHOWDECK_PROVIDER === "web";
-const provider: Provider = useWeb
-  ? new WebProvider(async () => (await store.loadSettings()).address)
-  : new MockProvider();
+Browse
+  chowdeck search "QUERY" [--type restaurant|supermarket|pharmacy|local-market|herbal|chowstore] [--products]
+  chowdeck menu VENDOR_ID [--category ID] [--page N]
+  chowdeck item VENDOR_ID ITEM_ID                 show an item's option groups and modifier IDs
+
+Cart and checkout
+  chowdeck cart add VENDOR_ID ITEM_ID [QTY] [--modifier GROUP_ID:OPTION_ID[:QTY]]... [--pack REF]
+  chowdeck cart show | remove LINE | clear | note [--vendor TEXT] [--delivery TEXT]
+  chowdeck pay options [--amount AMOUNT] | use wallet | use card PAYMENT_METHOD_ID [--split-wallet]
+  chowdeck quote [--tip AMOUNT] [--promo CODE]...  syncs the cart and prepares a checkout (pays nothing)
+  chowdeck order [--confirm]                       dry run, or place and pay for the quoted order
+  chowdeck status ORDER_ID | timeline ORDER_ID | history
+
+Vouchers
+  chowdeck vouchers [list] | balances | claim CODE [--answer TEXT]
+
+Other
+  chowdeck tools                                   list the MCP tools this sign-in can use
+
+Options: --json for machine-readable output, --sandbox (or CHOWDECK_ENV=sandbox) for the test environment.
+Amounts given on the command line (--max-spend, --tip, --amount) are in major units, e.g. naira.`;
 
 async function main(argv: string[]): Promise<void> {
-  const { values, positionals } = parseArgs({
+  const { values: v, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
       json: { type: "boolean" },
+      sandbox: { type: "boolean" },
       confirm: { type: "boolean" },
-      address: { type: "string" },
-      "max-spend": { type: "string" },
-      option: { type: "string", multiple: true },
       help: { type: "boolean", short: "h" },
+      "max-spend": { type: "string" },
+      modifier: { type: "string", multiple: true },
+      pack: { type: "string" },
+      type: { type: "string" },
+      products: { type: "boolean" },
+      category: { type: "string" },
+      page: { type: "string" },
+      name: { type: "string" },
+      "house-number": { type: "string" },
+      floor: { type: "string" },
+      direction: { type: "string" },
+      tag: { type: "string" },
+      tip: { type: "string" },
+      promo: { type: "string", multiple: true },
+      amount: { type: "string" },
+      "split-wallet": { type: "boolean" },
+      answer: { type: "string" },
+      vendor: { type: "string" },
+      delivery: { type: "string" },
     },
   });
   const [cmd, ...pos] = positionals;
-  if (!cmd || cmd === "help" || values.help) return void console.log(usage);
+  if (!cmd || cmd === "help" || v.help) return void console.log(usage);
 
-  const out = (data: unknown, human: string) =>
-    console.log(values.json ? JSON.stringify(data, null, 2) : human);
+  const env = resolveEnv(!!v.sandbox);
+  const store = new Store(env.name);
+  const api = new McpClient(env.mcpUrl, (force) => accessToken(store, force), Number(process.env.CHOWDECK_TIMEOUT_MS) || 30_000);
+  const out = (data: unknown, human: string) => console.log(v.json ? JSON.stringify(data, null, 2) : human);
+
+  const settings = await store.settings();
+  const needAddress = () => {
+    if (settings.address_id === null) throw new Error("no delivery address; run `chowdeck address list` and `chowdeck address use ADDRESS_ID`");
+    return settings.address_id;
+  };
+  const unknownOutcome = () =>
+    new Error("the last order confirmation has an unknown outcome. Check the Chowdeck app or `chowdeck history` before doing anything else, then run `chowdeck cart clear`.");
+  /** Drops a prepared quote after a change. An unresolved confirmation must not be dropped this way. */
+  const invalidateQuote = async () => {
+    await assertResolved();
+    await store.clearCheckout();
+  };
+  const assertResolved = async () => {
+    const c = await store.checkout();
+    if (c && (c.state === "confirming" || c.state === "unknown")) throw unknownOutcome();
+  };
+  const amountArg = (flag: string, raw: string | undefined, currency = "NGN") => {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} must be a non-negative amount`);
+    return toMinor(n, currency);
+  };
 
   switch (cmd) {
-    case "login":
+    case "login": {
+      const t = await login(env, store);
+      return out({ environment: env.name, scope: t.scope }, `signed in to Chowdeck (${env.name})${t.scope ? `\nscopes: ${t.scope}` : ""}`);
+    }
+
+    case "logout":
+      await store.clearTokens();
+      return out({ environment: env.name, signed_in: false }, `signed out of Chowdeck (${env.name}) on this computer`);
+
     case "whoami": {
-      if (!useWeb) throw new Error("only available with CHOWDECK_PROVIDER=web");
-      if (cmd === "login") await login();
-      const ok = await isLoggedIn();
-      return out({ logged_in: ok }, ok ? "logged in" : "not logged in");
+      const t = await store.tokens<Tokens>();
+      const info = t
+        ? {
+            environment: env.name,
+            signed_in: true,
+            scope: t.scope ?? null,
+            access_expires: new Date(t.expires_at).toISOString(),
+            session_ends_by: new Date(t.issued_at + 30 * 86_400_000).toISOString(),
+          }
+        : { environment: env.name, signed_in: false };
+      return out(info, t ? `signed in (${env.name}); session ends by ${info.session_ends_by}${t.scope ? `\nscopes: ${t.scope}` : ""}` : `not signed in (${env.name}); run \`chowdeck login\``);
     }
 
     case "config": {
-      const s = await store.loadSettings();
-      if (values.address) s.address = values.address;
-      if (values["max-spend"]) {
-        const n = Number(values["max-spend"]);
-        if (!Number.isInteger(n) || n <= 0) throw new Error("--max-spend must be a positive whole number");
-        s.max_spend = n;
+      if (v["max-spend"] !== undefined) {
+        const n = Number(v["max-spend"]);
+        if (!Number.isFinite(n) || n <= 0) throw new Error("--max-spend must be a positive amount");
+        settings.max_spend = n;
+        await store.saveSettings(settings);
       }
-      await store.saveSettings(s);
-      return out(s, `address: "${s.address}"\nmax spend: ₦${s.max_spend}`);
+      return out(
+        { environment: env.name, ...settings },
+        [
+          `environment: ${env.name}`,
+          `delivery address: ${settings.address_id === null ? "not set" : `${settings.address_label} (${settings.address_id})`}`,
+          `payment: ${settings.payment.method}${settings.payment.payment_method_id ? ` ${settings.payment.payment_method_id}` : ""}${settings.payment.split_payment_with_wallet ? " + wallet" : ""}`,
+          `max spend per order: ${settings.max_spend} (major units of the quote's currency)`,
+        ].join("\n"),
+      );
     }
 
+    case "tools": {
+      const tools = await api.listTools();
+      return out(tools, tools.map((t) => `${t.name}${t.description ? `  ${t.description.split("\n")[0]}` : ""}`).join("\n"));
+    }
+
+    case "address":
+      return addressCommand();
+
     case "search": {
-      const vs = await provider.search(pos[0] ?? "");
-      return out(vs, vs.map((v) => `${v.id}  ${v.name} (${v.cuisine}) open=${v.open} eta=${v.eta_min}min`).join("\n"));
+      if (!pos[0]) throw new Error('usage: chowdeck search "QUERY"');
+      const args: Record<string, unknown> = { query: pos[0], address_id: needAddress() };
+      if (v.type) args.vendor_type = v.type;
+      const p = await api.call(v.products ? "search_products" : "search_vendors", args);
+      const vendors = list(p);
+      const lines = vendors.map((vd) => {
+        const products = list(vd, "products");
+        const head = `${text(pick(vd, "id"))}  ${name(vd)}${pick(vd, "vendor_type") ? ` (${text(pick(vd, "vendor_type"))})` : ""}${openLabel(vd)}`;
+        return [head, ...products.slice(0, 5).map((pr) => `    ${text(pick(pr, "id"))}  ${name(pr)}${money(pr)}`)].join("\n");
+      });
+      return out(p, lines.length ? lines.join("\n") : "no results");
     }
 
     case "menu": {
       if (!pos[0]) throw new Error("usage: chowdeck menu VENDOR_ID");
-      const { vendor, items } = await provider.menu(pos[0]);
-      const lines = items.map(
-        (i) => `  ${i.id}  ${i.name}  ₦${i.price}${i.has_options ? "+" : ""} available=${i.available}`,
-      );
-      return out({ vendor, items }, [`${vendor.name} (open=${vendor.open})`, ...lines].join("\n"));
+      const args: Record<string, unknown> = { vendor_id: idArg(pos[0]), per_page: 50 };
+      if (v.category) args.menu_category_id = idArg(v.category);
+      if (v.page) args.page = Number(v.page);
+      const p = await api.call("get_vendor_catalog", args);
+      const items = list(p);
+      const lines = items.map((it) => `  ${text(pick(it, "id"))}  ${name(it)}${money(it)}${modifierGroups(it).length ? "  [options]" : ""}`);
+      const more = pick(p, "meta.has_more", "meta.next_page") ? "\n(more items: use --page)" : "";
+      return out(p, (lines.length ? lines.join("\n") : "no in-stock items") + more);
     }
 
-    case "options": {
-      if (!pos[0] || !pos[1]) throw new Error("usage: chowdeck options VENDOR_ID ITEM_ID");
-      if (!provider.itemOptions) throw new Error("this provider does not support item options");
-      const groups = await provider.itemOptions(pos[0], pos[1]);
-      return out(groups, groups.length ? formatGroups(groups) : "no options: this item can be added as it is");
+    case "item": {
+      if (!pos[0] || !pos[1]) throw new Error("usage: chowdeck item VENDOR_ID ITEM_ID");
+      const it = await findItem(pos[0], pos[1]);
+      const groups = modifierGroups(it);
+      const lines = [`${text(pick(it, "id"))}  ${name(it)}${money(it)}`];
+      if (!groups.length) lines.push("no option groups: add it as it is");
+      for (const g of groups) {
+        const rule = [
+          pick(g, "required", "is_required") ? "required" : "optional",
+          pick(g, "min", "min_selection", "minimum") !== undefined ? `min ${text(pick(g, "min", "min_selection", "minimum"))}` : "",
+          pick(g, "max", "max_selection", "maximum") !== undefined ? `max ${text(pick(g, "max", "max_selection", "maximum"))}` : "",
+        ].filter(Boolean);
+        lines.push(`group ${text(pick(g, "id"))}: ${name(g)} (${rule.join(", ")})`);
+        for (const o of groupOptions(g)) {
+          lines.push(`    --modifier ${text(pick(g, "id"))}:${text(pick(o, "id"))}   ${name(o)}${money(o, "+")}`);
+        }
+      }
+      return out(it, lines.join("\n"));
     }
 
     case "cart":
-      return cartCommand(pos, out);
+      return cartCommand();
 
-    case "quote": {
-      const { cart, address } = await loadReady();
-      const q = await provider.quote(cart, address);
-      return out(
-        q,
-        `subtotal ₦${q.subtotal} + delivery ₦${q.delivery_fee} + service ₦${q.service_fee} = ₦${q.total} (eta ${q.eta_min}min)` +
-          (q.packaging ? `\nincludes ₦${q.packaging} packaging added by the vendor` : "") +
-          (q.address ? `\ndelivering to: ${q.address}` : "") +
-          (q.note ? `\nnote: ${q.note}` : ""),
-      );
-    }
+    case "pay":
+      return payCommand();
 
-    case "order": {
-      const { cart, address, max_spend } = await loadReady();
-      const q = await provider.quote(cart, address);
-      if (q.total > max_spend) {
-        throw new Error(`total ₦${q.total} exceeds max spend ₦${max_spend} (raise with \`chowdeck config --max-spend\`)`);
-      }
-      if (!values.confirm) {
-        return out(
-          { dry_run: true, quote: q, address: q.address ?? address },
-          `DRY RUN: would order for ₦${q.total} to "${q.address ?? address}".` +
-            (q.note ? `\nnote: ${q.note}` : "") +
-            "\nRe-run with --confirm to place it.",
-        );
-      }
-      const o = await provider.place(cart, address);
-      await store.appendOrder(o);
-      await store.saveCart({ vendor_id: "", lines: [] });
-      return out(o, `placed order ${o.id} for ₦${o.total} (${o.status})`);
-    }
+    case "quote":
+      return quoteCommand();
+
+    case "order":
+      return orderCommand();
 
     case "status": {
       if (!pos[0]) throw new Error("usage: chowdeck status ORDER_ID");
-      const o = await provider.status(pos[0]);
-      return out(o, `${o.id}: ${o.status}`);
+      const order = await api.call("get_order_status", { order_id: idArg(pos[0]) });
+      const payment = await api.call("get_checkout_status", { order_id: idArg(pos[0]) }).catch((e: Error) => ({ error: e.message }));
+      const d = pick(order, "data") ?? order;
+      const currency = text(pick(d, "currency")) || "NGN";
+      const total = pick(d, "total", "amount", "total_amount");
+      const lines = [
+        `order ${pos[0]}: ${text(pick(d, "status", "order_status")) || "unknown status"}`,
+        typeof total === "number" ? `total: ${formatMoney(total, currency)}` : "",
+        pick(d, "delivery_pin", "pin") ? `delivery PIN: ${text(pick(d, "delivery_pin", "pin"))}` : "",
+        `payment: ${text(pick(payment, "data.payment_status", "payment_status", "error")) || "unknown"}`,
+      ].filter(Boolean);
+      return out({ order, payment }, lines.join("\n"));
+    }
+
+    case "timeline": {
+      if (!pos[0]) throw new Error("usage: chowdeck timeline ORDER_ID");
+      const p = await api.call("get_order_timeline", { order_id: idArg(pos[0]) });
+      const steps = list(p, "data", "data.timeline", "data.milestones");
+      const lines = steps.map((s) => `  ${text(pick(s, "time", "timestamp", "at")) || "(upcoming)"}  ${name(s) || text(pick(s, "status", "milestone"))}`);
+      return out(p, lines.length ? lines.join("\n") : JSON.stringify(p, null, 2));
     }
 
     case "history": {
-      const os = await store.history();
-      return out(os, os.map((o) => `${o.id}  ₦${o.total}  ${o.status}  ${o.placed_at}`).join("\n"));
+      const entries = await store.history();
+      const lines = entries.map(
+        (e) =>
+          `${text(e.at)}  ${text(e.event)}  ${e.order_id !== undefined && e.order_id !== null ? `order ${text(e.order_id)}  ` : ""}${typeof e.total_minor === "number" ? formatMoney(e.total_minor, text(e.currency) || "NGN") : ""}`,
+      );
+      return out(entries, lines.length ? lines.join("\n") : "no orders yet");
+    }
+
+    case "vouchers": {
+      const sub = pos[0] ?? "list";
+      if (sub === "list") {
+        const p = await api.call("discover_vouchers", { currency: "NGN" });
+        const lines = list(p).map(
+          (vc) => `  ${text(pick(vc, "code"))}  ${text(pick(vc, "display_name"))}  ${typeof get(vc, "value_per_redemption") === "number" ? formatMoney(get(vc, "value_per_redemption") as number, text(pick(vc, "currency")) || "NGN") : ""}${pick(vc, "expiry_time") ? `  expires ${text(pick(vc, "expiry_time"))}` : ""}${pick(vc, "security_question") ? "  (needs an answer)" : ""}`,
+        );
+        return out(p, lines.length ? lines.join("\n") : "no vouchers available");
+      }
+      if (sub === "balances") {
+        const p = await api.call("get_voucher_balances", { currency: "NGN" });
+        return out(p, list(p).map((b) => `  ${name(b) || text(pick(b, "code"))}  ${money(b)}`).join("\n") || "no voucher balances");
+      }
+      if (sub === "claim") {
+        if (!pos[1]) throw new Error("usage: chowdeck vouchers claim CODE [--answer TEXT]");
+        const args: Record<string, unknown> = { code: pos[1], currency: "NGN" };
+        if (v.answer) args.security_answer = v.answer;
+        const p = await api.call("claim_voucher", args);
+        return out(p, `claimed voucher ${pos[1]}; it applies when you quote and order`);
+      }
+      throw new Error("usage: chowdeck vouchers [list] | balances | claim CODE");
     }
 
     default:
       throw new Error(`unknown command "${cmd}"\n\n${usage}`);
   }
 
-  async function cartCommand(args: string[], print: typeof out): Promise<void> {
-    const cart = await store.loadCart();
-    switch (args[0]) {
+  // ---- helpers that need the command context ----
+
+  function money(o: unknown, sign = ""): string {
+    const p = price(o);
+    if (p === undefined) return "";
+    return `  ${sign}${formatMoney(p, text(pick(o, "currency")) || "NGN")}`;
+  }
+
+  function openLabel(o: unknown): string {
+    const open = pick(o, "is_open", "open", "is_available", "available");
+    return typeof open === "boolean" ? (open ? "  open" : "  closed") : "";
+  }
+
+  async function findItem(vendor: string, itemId: string): Promise<Record<string, unknown>> {
+    for (let page = 1; page <= 40; page++) {
+      const p = await api.call("get_vendor_catalog", { vendor_id: idArg(vendor), page, per_page: 50 });
+      const items = list(p);
+      const hit = items.find((it) => text(pick(it, "id")) === itemId);
+      if (hit) return hit;
+      if (!items.length || pick(p, "meta.has_more") === false || items.length < 50) break;
+    }
+    throw new Error(`item ${itemId} is not in vendor ${vendor}'s in-stock catalog`);
+  }
+
+  async function addressCommand(): Promise<void> {
+    const sub = pos[0];
+    if (sub === "list" || !sub) {
+      const p = await api.call("get_saved_addresses");
+      const lines = list(p, "data", "data.addresses").map((a) => {
+        const id = text(pick(a, "id"));
+        const current = settings.address_id !== null && String(settings.address_id) === id ? "  (current)" : "";
+        return `  ${id}  ${name(a)}  ${[pick(a, "city"), pick(a, "state")].filter(Boolean).map(text).join(", ")}${current}`;
+      });
+      return out(p, lines.length ? lines.join("\n") : "no saved addresses; add one with `chowdeck address search`");
+    }
+    if (sub === "use") {
+      if (!pos[1]) throw new Error("usage: chowdeck address use ADDRESS_ID");
+      const p = await api.call("get_saved_addresses");
+      const hit = list(p, "data", "data.addresses").find((a) => text(pick(a, "id")) === pos[1]);
+      if (!hit) throw new Error(`address ${pos[1]} is not one of your saved addresses`);
+      await invalidateQuote();
+      settings.address_id = idArg(pos[1]);
+      settings.address_label = name(hit);
+      await store.saveSettings(settings);
+      return out({ address_id: settings.address_id, label: settings.address_label }, `delivering to ${settings.address_label} (${pos[1]})`);
+    }
+    if (sub === "search") {
+      if (!pos[1]) throw new Error('usage: chowdeck address search "QUERY"');
+      const p = await api.call("search_addresses", { query: pos[1] });
+      const lines = list(p, "data", "data.suggestions", "data.predictions").map((s) => `  ${text(pick(s, "place_id"))}  ${text(pick(s, "description")) || name(s)}`);
+      return out(p, lines.length ? `${lines.join("\n")}\nsave one with: chowdeck address add PLACE_ID --name LABEL` : "no matches");
+    }
+    if (sub === "add") {
+      if (!pos[1] || !v.name) throw new Error("usage: chowdeck address add PLACE_ID --name LABEL [--confirm]");
+      const resolved = await api.call("resolve_address", { place_id: pos[1] });
+      const d = pick(resolved, "data") ?? resolved;
+      const fields: Record<string, unknown> = {
+        street: pick(d, "street", "street_name", "route", "address", "formatted_address"),
+        city: pick(d, "city", "locality"),
+        state: pick(d, "state", "region"),
+        country: pick(d, "country"),
+        latitude: pick(d, "latitude", "lat", "coordinates.latitude", "location.lat"),
+        longitude: pick(d, "longitude", "lng", "lon", "coordinates.longitude", "location.lng"),
+      };
+      const missing = Object.entries(fields).filter(([, x]) => x === undefined).map(([k]) => k);
+      if (missing.length) throw new ChowdeckError(`could not read ${missing.join(", ")} from Chowdeck's resolved address; rerun with --json to inspect it`, undefined, resolved);
+      const args: Record<string, unknown> = { ...fields, pretty_name: v.name, confirmed: true };
+      if (v["house-number"]) args.house_number = v["house-number"];
+      if (v.floor) args.floor = v.floor;
+      if (v.direction) args.direction = v.direction;
+      if (v.tag) args.tag = v.tag;
+      const summary = `${v.name}: ${text(fields.street)}, ${text(fields.city)}, ${text(fields.state)}, ${text(fields.country)}`;
+      if (!v.confirm) return out({ dry_run: true, would_save: args }, `DRY RUN: would save address ${summary}\nRe-run with --confirm to save it.`);
+      await assertResolved();
+      const p = await api.call("save_address", args);
+      const id = pick(p, "data.id", "data.address.id", "id");
+      if (id !== undefined) {
+        settings.address_id = id as string | number;
+        settings.address_label = String(v.name);
+        await store.saveSettings(settings);
+        await invalidateQuote();
+      }
+      return out(p, `saved address ${summary}${id !== undefined ? ` (${text(id)}), now the delivery address` : ""}`);
+    }
+    throw new Error("usage: chowdeck address list | use ID | search QUERY | add PLACE_ID --name LABEL");
+  }
+
+  async function cartCommand(): Promise<void> {
+    let cart = await store.cart();
+    const sub = pos[0];
+    const changed = async (c: Cart) => {
+      await invalidateQuote();
+      await store.saveCart(c);
+    };
+    const show = (c: Cart) =>
+      c.items.length
+        ? [`vendor: ${text(c.vendor_id)}`, ...c.items.map((i, n) => `  ${n + 1}. ${i.quantity}x ${i.label ?? `item ${i.item_id}`}${i.modifiers?.length ? ` [${i.modifiers.map((m) => `${m.menu_group_id}:${m.id}${m.quantity > 1 ? `x${m.quantity}` : ""}`).join(", ")}]` : ""}`)].join("\n")
+        : "the cart is empty";
+    switch (sub) {
       case "add": {
-        const [, vendorId, itemId, qtyArg] = args;
-        if (!vendorId || !itemId) throw new Error("usage: chowdeck cart add VENDOR_ID ITEM_ID [QTY]");
-        const qty = qtyArg === undefined ? 1 : Number(qtyArg);
-        if (!Number.isInteger(qty) || qty < 1) throw new Error("QTY must be a positive number");
-        if (cart.vendor_id && cart.vendor_id !== vendorId) {
-          throw new Error("cart already has items from another vendor; run `chowdeck cart clear` first");
+        const [, vendor, itemId, qtyArg] = pos;
+        if (!vendor || !itemId) throw new Error("usage: chowdeck cart add VENDOR_ID ITEM_ID [QTY] [--modifier GROUP_ID:OPTION_ID]...");
+        const quantity = qtyArg === undefined ? 1 : Number(qtyArg);
+        if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QTY) throw new Error(`QTY must be 1 to ${MAX_QTY}`);
+        const modifiers = (v.modifier ?? []).map(parseModifier);
+        const item = await findItem(vendor, itemId);
+        const groups = modifierGroups(item);
+        for (const m of modifiers) {
+          const g = groups.find((x) => text(pick(x, "id")) === String(m.menu_group_id));
+          if (!g || !groupOptions(g).some((o) => text(pick(o, "id")) === String(m.id))) {
+            throw new Error(`modifier ${m.menu_group_id}:${m.id} is not an option of item ${itemId}; see \`chowdeck item ${vendor} ${itemId}\``);
+          }
         }
-        const { items } = await provider.menu(vendorId);
-        const item = items.find((i) => i.id === itemId);
-        if (!item) throw new Error(`item "${itemId}" not found at vendor "${vendorId}"`);
-        if (!item.available) throw new Error(`"${item.name}" is unavailable`);
-        const groups = provider.itemOptions ? await provider.itemOptions(vendorId, itemId) : [];
-        const picked = resolveOptions(item.name, groups, values.option ?? []);
-        cart.vendor_id = vendorId;
-        cart.lines.push({
-          item_id: item.id,
-          name: item.name,
-          qty,
-          unit_price: item.price + picked.delta,
-          ...(picked.canonical.length ? { options: picked.canonical } : {}),
+        cart = addLine(cart, idArg(vendor), {
+          item_id: idArg(itemId),
+          quantity,
+          ...(modifiers.length ? { modifiers } : {}),
+          ...(v.pack ? { pack_reference: v.pack } : {}),
+          label: name(item) || undefined,
         });
-        await store.saveCart(cart);
-        const extra = picked.canonical.length ? ` (${picked.canonical.join(", ")})` : "";
-        return print(cart, `added ${qty}x ${item.name}${extra} at ₦${item.price + picked.delta} each`);
+        await changed(cart);
+        return out(cart, `added ${quantity}x ${name(item) || `item ${itemId}`}${groups.length && !modifiers.length ? "\nnote: this item has option groups; required choices are enforced when you quote" : ""}\n${show(cart)}`);
       }
       case "show":
-        return print(cart, [`vendor: ${cart.vendor_id}`, ...cart.lines.map((l) => `  ${l.qty}x ${l.name} ₦${l.unit_price}${l.options?.length ? ` [${l.options.join(", ")}]` : ""}`)].join("\n"));
+      case undefined:
+        return out(cart, show(cart));
+      case "remove": {
+        const n = Number(pos[1]);
+        if (!Number.isInteger(n) || n < 1 || n > cart.items.length) throw new Error("usage: chowdeck cart remove LINE (see `chowdeck cart show`)");
+        cart = { ...cart, items: cart.items.filter((_, i) => i !== n - 1) };
+        await changed(cart);
+        return out(cart, show(cart));
+      }
       case "clear": {
-        const empty: Cart = { vendor_id: "", lines: [] };
-        await store.saveCart(empty);
-        return print(empty, "cart cleared");
+        const pending = await store.checkout();
+        // Keep `synced` so the next quote for the same vendor zeroes the old lines on Chowdeck.
+        cart = { vendor_id: null, items: [], synced: cart.synced, synced_vendor_id: cart.synced_vendor_id };
+        await store.saveCart(cart);
+        await store.clearCheckout();
+        return out(cart, `cart cleared${pending && pending.state !== "prepared" ? ` (the previous checkout was ${pending.state}; check \`chowdeck history\`)` : ""}`);
+      }
+      case "note": {
+        if (v.vendor !== undefined) cart.vendor_note = v.vendor.slice(0, 500);
+        if (v.delivery !== undefined) cart.delivery_note = v.delivery.slice(0, 500);
+        await changed(cart);
+        return out(cart, `notes saved\nvendor: ${cart.vendor_note ?? ""}\ndelivery: ${cart.delivery_note ?? ""}`);
       }
       default:
-        throw new Error("usage: chowdeck cart add|show|clear");
+        throw new Error("usage: chowdeck cart add | show | remove LINE | clear | note");
     }
+  }
+
+  async function payCommand(): Promise<void> {
+    const sub = pos[0];
+    if (sub === "options") {
+      const pending = await store.checkout();
+      const currency = pending?.currency ?? "NGN";
+      const amount = v.amount !== undefined ? amountArg("--amount", v.amount, currency) : pending?.total_minor;
+      if (amount === undefined || amount === null) throw new Error("run `chowdeck quote` first or pass --amount");
+      const p = await api.call("get_payment_options", { currency, amount });
+      const opts = list(p, "data", "data.options", "data.payment_options");
+      const lines = opts.map((o) => `  ${text(pick(o, "method", "type", "payment_method"))}  ${text(pick(o, "id", "payment_method_id"))}  ${text(pick(o, "label", "masked_label", "name"))}`);
+      return out(p, lines.length ? `${lines.join("\n")}\nchoose with: chowdeck pay use wallet | chowdeck pay use card PAYMENT_METHOD_ID` : JSON.stringify(p, null, 2));
+    }
+    if (sub === "use") {
+      if (pos[1] === "wallet") settings.payment = { method: "wallet" };
+      else if (pos[1] === "card" && pos[2]) settings.payment = { method: "card", payment_method_id: pos[2], ...(v["split-wallet"] ? { split_payment_with_wallet: true } : {}) };
+      else throw new Error("usage: chowdeck pay use wallet | use card PAYMENT_METHOD_ID [--split-wallet]");
+      await invalidateQuote();
+      await store.saveSettings(settings);
+      return out(settings.payment, `paying with ${settings.payment.method}${settings.payment.payment_method_id ? ` ${settings.payment.payment_method_id}` : ""}${settings.payment.split_payment_with_wallet ? " (wallet first)" : ""}`);
+    }
+    throw new Error("usage: chowdeck pay options | use wallet | use card PAYMENT_METHOD_ID");
+  }
+
+  async function quoteCommand(): Promise<void> {
+    const addressId = needAddress();
+    const cart = await store.cart();
+    if (!cart.items.length || cart.vendor_id === null) throw new Error("the cart is empty");
+    await assertResolved();
+
+    // 1. Send the cart to Chowdeck.
+    const base = {
+      vendor_id: cart.vendor_id,
+      address_id: addressId,
+      ...(cart.vendor_note ? { customer_vendor_note: cart.vendor_note } : {}),
+      ...(cart.delivery_note ? { customer_delivery_note: cart.delivery_note } : {}),
+    };
+    const existing = await api.call("get_cart", { vendor_id: cart.vendor_id }).catch((e: unknown) => {
+      if (e instanceof ChowdeckError && !e.uncertain) return null; // no active cart for this vendor
+      throw e;
+    });
+    const cartIdOf = (p: unknown) => pick(p, "data.cart_id", "data.id", "data.cart.id", "cart_id", "id") as string | number | undefined;
+    const existingId = existing ? cartIdOf(existing) : undefined;
+    const synced =
+      existingId !== undefined
+        ? await api.call("update_cart", { ...base, items: updateItems(cart) })
+        : await api.call("create_cart", { ...base, items: wireItems(cart) });
+    const cartId = cartIdOf(synced) ?? existingId;
+    if (cartId === undefined) throw new ChowdeckError("Chowdeck's cart reply has no recognisable cart id; rerun with --json and report it", undefined, synced);
+    await store.saveCart({ ...cart, synced: cart.items, synced_vendor_id: cart.vendor_id });
+
+    // Refuse if Chowdeck's cart holds menu items we did not send (e.g. added in the app).
+    const serverItems = list(synced, "data.items", "data.cart_items", "data.cart.items").filter((i) => !pick(i, "type") || pick(i, "type") === "menu");
+    const localLines = cart.items.length;
+    if (serverItems.length > localLines) {
+      throw new Error(
+        `your Chowdeck cart for this vendor has ${serverItems.length} item lines but this cart has ${localLines}; remove the extra items in the Chowdeck app, then quote again`,
+      );
+    }
+
+    // 2. Prepare the checkout. This prices the order and pays nothing.
+    const args: Record<string, unknown> = {
+      cart_id: cartId,
+      address_id: addressId,
+      payment_method: settings.payment.method,
+    };
+    if (settings.payment.method === "card") {
+      args.payment_method_id = settings.payment.payment_method_id;
+      if (settings.payment.split_payment_with_wallet) args.split_payment_with_wallet = true;
+    }
+    if (v.promo?.length) args.promo_codes = v.promo.slice(0, 10);
+    if (v.tip !== undefined) args.tip = amountArg("--tip", v.tip);
+    const p = await api.call("prepare_checkout", args);
+    const checkoutId = pick(p, "data.checkout_id") as string | undefined;
+    const quote = pick(p, "data.quote") as Record<string, unknown> | undefined;
+    const fingerprint = text(get(quote, "fingerprint"));
+    const currency = text(get(quote, "currency")) || "NGN";
+    if (!checkoutId || !/^[0-9a-f]{64}$/i.test(fingerprint)) {
+      throw new ChowdeckError("Chowdeck's checkout reply is missing checkout_id or a valid quote fingerprint; rerun with --json and report it", undefined, p);
+    }
+    const total = quoteTotal(quote);
+    const pending: PendingCheckout = {
+      state: "prepared",
+      checkout_id: checkoutId,
+      fingerprint,
+      expires_at: (pick(p, "data.expires_at") as string | undefined) ?? null,
+      currency,
+      total_minor: total?.minor ?? null,
+      cart_hash: cartHash(cart, addressId),
+      address_id: addressId,
+      prepared_at: new Date().toISOString(),
+      quote,
+    };
+    await store.saveCheckout(pending);
+
+    const amounts = get(quote, "amounts");
+    const amountLines =
+      amounts && typeof amounts === "object"
+        ? Object.entries(amounts as Record<string, unknown>)
+            .filter(([, x]) => typeof x === "number")
+            .map(([k, x]) => `  ${k.replace(/_/g, " ")}: ${formatMoney(x as number, currency)}`)
+        : [];
+    const cap = toMinor(settings.max_spend, currency);
+    const lines = [
+      ...amountLines,
+      total ? `to pay: ${formatMoney(total.minor, currency)} (from quote.${total.key})` : "to pay: not identified in the quote; ordering is disabled. Rerun with --json and report the quote.",
+      `deliver to: ${settings.address_label || text(addressId)}`,
+      `pay with: ${settings.payment.method}${settings.payment.payment_method_id ? ` ${settings.payment.payment_method_id}` : ""}`,
+      pending.expires_at ? `quote expires: ${pending.expires_at}` : "",
+      total && total.minor > cap ? `over your max spend of ${formatMoney(cap, currency)}: raise it with \`chowdeck config --max-spend\` only if you mean to` : "",
+      "Nothing has been ordered or paid. Run `chowdeck order` to review, then `chowdeck order --confirm` to place it.",
+    ].filter(Boolean);
+    return out({ checkout: pending, response: p }, lines.join("\n"));
+  }
+
+  async function orderCommand(): Promise<void> {
+    const pending = await store.checkout();
+    if (!pending) throw new Error("no prepared checkout; run `chowdeck quote` first");
+    if (pending.state === "confirmed") throw new Error(`this checkout was already ordered (order ${text(pending.order_id) || "id unknown"})`);
+    await assertResolved();
+    if (pending.state === "failed") throw new Error(`the last confirmation failed (${pending.error ?? "see history"}); run \`chowdeck quote\` again`);
+    const cart = await store.cart();
+    if (cartHash(cart, settings.address_id) !== pending.cart_hash) throw new Error("the cart or address changed since the quote; run `chowdeck quote` again");
+    if (pending.expires_at && Date.parse(pending.expires_at) - Date.now() < 15_000) throw new Error("the quote has expired; run `chowdeck quote` again");
+    if (pending.total_minor === null) throw new Error("the quote's payable total could not be identified, so the spend cap can't be checked; ordering is disabled");
+    const cap = toMinor(settings.max_spend, pending.currency);
+    if (pending.total_minor > cap) {
+      throw new Error(`the order total ${formatMoney(pending.total_minor, pending.currency)} is over your max spend of ${formatMoney(cap, pending.currency)}`);
+    }
+    const total = formatMoney(pending.total_minor, pending.currency);
+    const summary = `${cart.items.map((i) => `${i.quantity}x ${i.label ?? `item ${i.item_id}`}`).join(", ")} for ${total}, paid by ${settings.payment.method}, to ${settings.address_label || text(pending.address_id)}`;
+
+    if (!v.confirm) {
+      return out(
+        { dry_run: true, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency, expires_at: pending.expires_at },
+        `DRY RUN: would order ${summary}.\nRe-run with --confirm to place and pay for it${pending.expires_at ? ` before ${pending.expires_at}` : ""}.`,
+      );
+    }
+
+    // From here a real, paid order may be created. Record the attempt before calling,
+    // and never retry automatically: a timeout is not proof that no order was placed.
+    await store.saveCheckout({ ...pending, state: "confirming" });
+    await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
+    let p: Record<string, unknown>;
+    try {
+      p = await api.call("confirm_checkout", { checkout_id: pending.checkout_id, fingerprint: pending.fingerprint, confirmed: true });
+    } catch (e) {
+      const uncertain = !(e instanceof ChowdeckError) || e.uncertain;
+      const message = (e as Error).message;
+      await store.saveCheckout({ ...pending, state: uncertain ? "unknown" : "failed", error: message });
+      await store.log({ event: uncertain ? "confirm_unknown" : "confirm_failed", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency, error: message, payload: e instanceof ChowdeckError ? e.payload : undefined });
+      throw new Error(
+        uncertain
+          ? `${message}. The order may or may not have been placed. Do NOT order again: check the Chowdeck app or \`chowdeck history\` first.`
+          : `${message}. No order was confirmed; run \`chowdeck quote\` again to retry.`,
+      );
+    }
+    const orderId = pick(p, "data.order_id", "data.order.id", "data.id", "order_id") as string | number | undefined;
+    await store.saveCheckout({ ...pending, state: "confirmed", order_id: orderId ?? null });
+    await store.log({ event: "confirmed", environment: env.name, checkout_id: pending.checkout_id, order_id: orderId ?? null, total_minor: pending.total_minor, currency: pending.currency, payload: p });
+    await store.saveCart({ vendor_id: null, items: [], synced: [], synced_vendor_id: null });
+    return out(
+      { order_id: orderId ?? null, response: p },
+      `ordered ${summary}${orderId !== undefined ? `\norder id: ${text(orderId)} (track with \`chowdeck status ${text(orderId)}\`)` : "\nThe reply had no recognisable order id; the full reply is in `chowdeck history --json`."}`,
+    );
   }
 }
 
-function formatGroups(groups: OptionGroup[]): string {
-  return groups
-    .map((g) => {
-      const rule = g.required ? `required, pick ${g.max === 1 ? "1" : `${g.min} to ${g.max}`}` : `optional, up to ${g.max}`;
-      const choices = g.choices.map((c) => `  - ${c.name}${c.price ? ` (+₦${c.price})` : ""}`);
-      return [`${g.name} (${rule})`, ...choices].join("\n");
-    })
-    .join("\n");
-}
-
-async function loadReady() {
-  const [cart, s] = await Promise.all([store.loadCart(), store.loadSettings()]);
-  if (cart.lines.length === 0) throw new Error("cart is empty");
-  if (!s.address) throw new Error("no delivery address; run `chowdeck config --address ...`");
-  return { cart, ...s };
-}
-
-main(process.argv.slice(2))
-  .catch((e: unknown) => {
-    console.error("error:", e instanceof Error ? e.message : e);
-    process.exitCode = 1;
-  })
-  .finally(() => provider.close?.());
+main(process.argv.slice(2)).catch((e: unknown) => {
+  console.error("error:", e instanceof Error ? e.message : e);
+  if (process.argv.includes("--json") && e instanceof ChowdeckError && e.payload !== undefined) {
+    console.error(JSON.stringify(e.payload, null, 2)); // what Chowdeck actually returned
+  }
+  process.exitCode = 1;
+});
