@@ -628,13 +628,17 @@ async function main(argv: string[]): Promise<void> {
     // app. If its lines can't be found or read, that can't be shown, so refuse then too.
     const linesAt = ["data.items", "data.cart_items", "data.cart.items"].find((path) => Array.isArray(get(synced, path)));
     if (!linesAt) throw new ChowdeckError("could not find the item lines in Chowdeck's cart reply, so it can't be checked against this cart; rerun with --json and report it", undefined, synced);
-    const mismatch = cartMismatch(cart, list(synced, linesAt)); // every line: it refuses kinds that were not sent
+    const serverLines = list(synced, linesAt);
+    const mismatch = cartMismatch(cart, serverLines); // every line: it refuses kinds that were not sent
     if (mismatch) {
       throw new ChowdeckError(
-        `Chowdeck's cart for this vendor does not match this cart (${mismatch}). Remove the extra items in the Chowdeck app, then quote again`,
+        `Chowdeck's cart for this vendor does not match this cart (${mismatch}). If items were added in the Chowdeck app, remove them there and quote again; otherwise rerun with --json and report it`,
         undefined,
         synced,
       );
+    }
+    if (cart.items.some((i) => i.modifiers?.length) && !serverLines.some((l) => Array.isArray(get(l, "modifiers")))) {
+      console.error("warning: Chowdeck's cart reply does not list the choices made for each item, so they could not be checked against this cart. Check them in the Chowdeck app before ordering.");
     }
 
     // 2. Prepare the checkout. This prices the order and pays nothing.
@@ -772,11 +776,15 @@ async function main(argv: string[]): Promise<void> {
         .lockCheckout(async () => {
           const now = await store.checkout();
           if (now?.checkout_id !== pending.checkout_id || now.state !== "confirming") return;
-          await store.saveCheckout(result);
+          // The cart first: if the checkout then can't be saved it stays `confirming`, which blocks another order.
           if (emptyCart) await store.saveCart({ vendor_id: null, items: [], synced: [], synced_vendor_id: null });
+          await store.saveCheckout(result);
         })
-        // The outcome below must still be reported. The checkout stays `confirming`, which blocks another order.
-        .catch((e: Error) => console.error(`warning: could not record the result locally (${clean(e.message)}); it is in the order log`));
+        // The outcome below must still be reported.
+        .catch((e: Error) => console.error(`warning: could not record the result on this computer (${clean(e.message)}). Run \`chowdeck cart clear\` before the next order`));
+    /** Once the confirmation is sent, a log that can't be written must not replace what happened. */
+    const logResult = (entry: Record<string, unknown>) =>
+      store.log(entry).catch((e: Error) => console.error(`warning: could not write the order log (${clean(e.message)}), so \`chowdeck history\` will not show this attempt's result`));
     await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
     let p: Record<string, unknown>;
     try {
@@ -787,7 +795,7 @@ async function main(argv: string[]): Promise<void> {
     } catch (e) {
       const uncertain = !(e instanceof ChowdeckError) || e.uncertain;
       const message = (e as Error).message;
-      await store.log({ event: uncertain ? "confirm_unknown" : "confirm_failed", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency, error: message, payload: e instanceof ChowdeckError ? e.payload : undefined });
+      await logResult({ event: uncertain ? "confirm_unknown" : "confirm_failed", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency, error: message, payload: e instanceof ChowdeckError ? e.payload : undefined });
       await settle({ ...pending, state: uncertain ? "unknown" : "failed", error: message });
       throw new Error(
         uncertain
@@ -796,7 +804,7 @@ async function main(argv: string[]): Promise<void> {
       );
     }
     const orderId = pick(p, "data.order_id", "data.order.id", "data.id", "order_id") as string | number | undefined;
-    await store.log({ event: "confirmed", environment: env.name, checkout_id: pending.checkout_id, order_id: orderId ?? null, total_minor: pending.total_minor, currency: pending.currency, payload: p });
+    await logResult({ event: "confirmed", environment: env.name, checkout_id: pending.checkout_id, order_id: orderId ?? null, total_minor: pending.total_minor, currency: pending.currency, payload: p });
     await settle({ ...pending, state: "confirmed", order_id: orderId ?? null }, true);
     return out(
       { order_id: orderId ?? null, response: p },

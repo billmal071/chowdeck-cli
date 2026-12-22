@@ -77,6 +77,10 @@ test("Chowdeck's cart must hold the same items, choices and quantities, and noth
   assert.match(cartMismatch(cart, [chicken, { ...water, quantity: 3 }])!, /item 302: 2 here, 3 on Chowdeck/);
   assert.match(cartMismatch(cart, [chicken, water, { item_id: 999, type: "menu", quantity: 1 }])!, /item 999/);
   assert.match(cartMismatch(cart, [chicken, { type: "menu" }])!, /no readable item_id and quantity/);
+  assert.match(cartMismatch(cart, [{ ...chicken, modifiers: { 9: [92] } }, water])!, /choices in a form this CLI can't read/);
+  assert.match(cartMismatch(cart, [chicken, water, { item_id: 999, type: "menu", quantity: -1 }])!, /no readable item_id and quantity/);
+  assert.match(cartMismatch(cart, [chicken, { ...water, quantity: 1.5 }])!, /no readable item_id and quantity/);
+  assert.equal(cartMismatch(cart, [chicken, water, { item_id: 999, type: "menu", quantity: 0 }]), null);
   // A reply that lists no choices at all can only be compared by item and quantity.
   assert.equal(cartMismatch(cart, [{ item_id: 301, type: "menu", quantity: 1 }, water]), null);
 });

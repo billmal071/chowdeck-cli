@@ -144,11 +144,13 @@ export function cartMismatch(cart: Cart, serverLines: Record<string, unknown>[])
     if (type !== undefined && type !== null && type !== "menu") return `a line of type ${text(type)} that this CLI did not send`;
     const id = get(line, "item_id");
     const q = get(line, "quantity");
-    if ((typeof id !== "string" && typeof id !== "number") || typeof q !== "number") return "a line has no readable item_id and quantity";
-    if (q <= 0) continue;
-    if (Array.isArray(get(line, "modifiers"))) listsChoices = true;
+    if ((typeof id !== "string" && typeof id !== "number") || typeof q !== "number" || !Number.isInteger(q) || q < 0) return "a line has no readable item_id and quantity";
+    if (q === 0) continue; // a line removed by sending quantity 0
+    const mods = get(line, "modifiers");
+    if (mods !== undefined && mods !== null && !Array.isArray(mods)) return `item ${text(id)} lists its choices in a form this CLI can't read`;
+    if (Array.isArray(mods)) listsChoices = true;
     byItem.push([String(id), q]);
-    byChoice.push([`${id} [${choices(get(line, "modifiers"))}]`, q]);
+    byChoice.push([`${id} [${choices(mods)}]`, q]);
   }
   const items = differ(tally(cart.items.map((i) => [String(i.item_id), i.quantity])), tally(byItem));
   if (items || !listsChoices) return items;
