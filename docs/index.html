@@ -43,7 +43,9 @@
   /* Bus side */
   .bus { background: var(--danfo); }
   .top { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; justify-content: space-between; padding-block: 1.25rem; font-weight: 600; }
-  .top nav { display: flex; gap: 1.25rem; }
+  .top nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+  .brand { display: flex; align-items: center; gap: .6rem; }
+  .brand img { display: block; width: 1.75rem; height: 1.75rem; }
   .hero { display: grid; gap: 2.5rem 4rem; padding-block: clamp(1.5rem, 5vw, 4rem) 4rem; align-items: center; }
   h1 { font-size: clamp(3.75rem, 11vw, 7.75rem); font-weight: 800; line-height: .84; letter-spacing: -.015em; }
   h1 span { display: block; }
@@ -108,8 +110,8 @@
 <header class="bus">
   <div class="wrap">
     <div class="top">
-      <span>chowdeck-cli</span>
-      <nav aria-label="Main"><a href="#install">Install</a><a href="https://github.com/billmal071/chowdeck-cli">GitHub</a></nav>
+      <span class="brand"><img src="logo.svg" alt="" width="28" height="28">chowdeck-cli</span>
+      <nav aria-label="Main"><a href="#install">Install</a><a href="#test">Help test it</a><a href="https://github.com/billmal071/chowdeck-cli">GitHub</a></nav>
     </div>
     <div class="hero">
       <div>
@@ -180,9 +182,36 @@ chowdeck address use ADDRESS_ID</pre></div>
     <p style="margin-top:1.75rem">Asking you first is an instruction to the agent, and an agent with full control of your terminal could ignore it. Keep its permission prompts on, and set a low limit.</p>
   </section>
 
+  <section id="test">
+    <h2>Help test it</h2>
+    <ol class="steps">
+      <li>
+        <p>Set the spending limit to ₦1 first. With that limit the command refuses to place any order, so you can try everything else on your real account.</p>
+        <div class="code"><pre tabindex="0">chowdeck config --max-spend 1</pre></div>
+      </li>
+      <li>
+        <p>Find a vendor, read its menu and ask for a price. A quote pays nothing. Chowdeck only gives one when your wallet covers the order or you have a saved card.</p>
+        <div class="code"><pre tabindex="0">chowdeck search "jollof"
+chowdeck menu VENDOR_ID
+chowdeck cart add VENDOR_ID ITEM_ID
+chowdeck quote</pre></div>
+      </li>
+      <li>
+        <p>Tell us what broke. Replies can hold your address, so share only their structure. <a href="https://github.com/billmal071/chowdeck-cli/issues/new/choose">Open an issue</a> with what this prints.</p>
+        <div class="code"><pre tabindex="0">chowdeck quote --json > reply.json
+node scripts/shape.mjs reply.json</pre></div>
+      </li>
+    </ol>
+  </section>
+
   <section>
-    <h2>Still early</h2>
-    <p style="margin-top:1rem">Sign-in, search, menus and carts work with the real Chowdeck. Quotes and orders have only been tested against a stand-in server, so check every quote before you say yes. Orders can’t be cancelled from here. Use the Chowdeck app or support for that.</p>
+    <h2>Where it stands</h2>
+    <ul class="limits">
+      <li><strong>Works with the real Chowdeck:</strong> sign-in, saved addresses, search, menus, options, carts and payment methods.</li>
+      <li><strong>Not proven there yet:</strong> a full quote and an order. Both pass against a stand-in server only, so check every quote before you say yes.</li>
+      <li><strong>Checked on every change:</strong> the tests run on Linux, macOS and Windows, and every change is reviewed before it is merged.</li>
+      <li><strong>No cancelling from here.</strong> Use the Chowdeck app or support for that.</li>
+    </ul>
   </section>
 </main>
 
@@ -193,6 +222,8 @@ chowdeck address use ADDRESS_ID</pre></div>
       <a href="https://github.com/billmal071/chowdeck-cli#readme">Documentation</a>
       <a href="https://github.com/billmal071/chowdeck-cli/blob/main/skills/chowdeck/SKILL.md">The agent skill</a>
       <a href="https://github.com/billmal071/chowdeck-cli/blob/main/docs/INSTALL.md#how-your-sign-in-is-stored">How your sign-in is stored</a>
+      <a href="https://github.com/billmal071/chowdeck-cli/blob/main/CONTRIBUTING.md">Contribute</a>
+      <a href="https://github.com/billmal071/chowdeck-cli/security/policy">Security</a>
       <a href="https://github.com/billmal071/chowdeck-cli/issues">Report a problem</a>
     </nav>
   </div>
