@@ -10,7 +10,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (80 tests; line coverage 92%); see "Not yet tested" under Decisions |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (104 tests; line coverage 93%); see "Not yet tested" under Decisions |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
@@ -43,7 +43,8 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 - **TypeScript**, Node 24+ (`.nvmrc`; decided 2026-12-22), no runtime dependencies (hand-written MCP and OAuth clients, Node's `fetch`).
 - **Local cart is the source of truth**; it is sent to Chowdeck in full on `quote`.
 - **Modifiers by ID** (`--modifier GROUP_ID:OPTION_ID`), because names can be ambiguous.
-- **Fail closed on money**: no identified payable total, no order.
+- **Fail closed on money**: no identified payable total, no order. The same for an unreadable expiry, an unknown currency, a cart reply that can't be compared, and a confirmation reply that doesn't say "success" (decided 2026-12-22, after a bug and security review).
+- **One command at a time changes local state** (`checkout.lock`), and a command given an option it doesn't take does nothing.
 - **Test-driven** (decided 2026-12-22): a failing test comes before the code that makes it pass. `npm test` enforces coverage floors.
 - **Every change goes through a pull request and a code review before it is merged** (decided 2026-12-22), Dependabot's included. See `AGENTS.md`.
 - **Not yet tested:** `address search` and `address add`, `timeline`, the voucher commands, `tools`, and the `login` command itself (the sign-in flow behind it is tested). For the first four, replies have not been seen from the real server, so the fake server has no shape for them.
@@ -65,9 +66,11 @@ Do these on the computer that is signed in. A cloud session can't sign in.
    - Copy the real shape into `src/testing/fakeChowdeck.ts`, then run `npm test`.
    - `cart show` and its estimate assume naira.
    - `expires_at` must be a full timestamp with a time zone (as in `2026-12-22T17:03:00Z`) or the CLI refuses to order. If the real one differs, change `expiryMs` in `src/fields.ts` to match it.
-   - Found in review on 2026-12-22, not fixed yet; fix each test-first:
-     - `quoteTotal` falls through to another field when the preferred one is not a valid number: `{amounts: {payable: "820000", total: 700000}}` gives 700000 instead of failing closed. It also prefers `amounts.total` over a top-level `payable`.
-     - `quote --tip` always converts the tip as naira, so for an XAF or XOF vendor `--tip 200` would send 100 times too much.
+   - These checks refuse when the reply is not shaped as guessed, so a real reply may show they need the real names (each says "rerun with --json and report it"):
+     - `quote` needs the cart reply's lines at `data.items`, `data.cart_items` or `data.cart.items`, each with `item_id` and `quantity` (`cartMismatch` in `src/cart.ts`).
+     - `quote` needs `quote.currency` to be NGN, GHS, XAF or XOF.
+     - `order --confirm` counts a reply as an order only when its `status` is "success".
+     - `--tip` needs the menu item's `currency`, recorded when it is added. A cart filled before 2026-12-22 has none: clear it and add the items again.
 3. **One small real order.** The user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
 4. **Update the status notes** in `README.md` ("Status: early") and `docs/index.html` ("Where it stands"), and the status table above.
 5. **Try the skill with a real agent** (`chowdeck skill install`) with the cap at 1: it should ask about required options, show the whole quote and stop for approval.

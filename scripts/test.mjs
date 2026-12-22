@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const FLOORS = { lines: 90, functions: 80, branches: 60 };
+const FLOORS = { lines: 91, functions: 84, branches: 68 };
 
 execFileSync(process.execPath, ["scripts/build.mjs"], { stdio: "inherit" });
 const tests = readdirSync("dist", { recursive: true })

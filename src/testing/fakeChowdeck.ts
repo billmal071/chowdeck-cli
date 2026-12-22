@@ -15,7 +15,20 @@ export interface FakeOptions {
   /** prepare_checkout refuses because the wallet is empty. */
   emptyWallet?: boolean;
   /** How confirm_checkout behaves. */
-  confirm?: "ok" | "fail" | "hang" | "http500" | "textError";
+  confirm?: "ok" | "fail" | "hang" | "http500" | "textError" | "noResult" | "statusError";
+  /** prepare_checkout and get_saved_addresses answer after this many milliseconds. */
+  prepareDelayMs?: number;
+  addressDelayMs?: number;
+  /** The quote's currency; null leaves it out. Default NGN. */
+  quoteCurrency?: string | null;
+  /** The currency of menu items. Default NGN. */
+  catalogCurrency?: string;
+  /** Replaces the data of a create_cart or update_cart reply. */
+  cartReply?: (items: WireItem[]) => Record<string, unknown>;
+  /** get_vendor_catalog returns this many items a page, whatever per_page asks for. */
+  pageSize?: number;
+  /** This many `initialize` requests are answered with HTTP 503. */
+  initFailures?: number;
   /** confirm_checkout answers after this many milliseconds. */
   confirmDelayMs?: number;
   /** Names and messages carry terminal escape sequences, as a hostile vendor's might. */
@@ -151,6 +164,10 @@ export class FakeChowdeck {
     const msg = JSON.parse(raw) as { id?: number; method: string; params?: { name: string; arguments: Record<string, unknown> } };
     if (msg.method === "notifications/initialized") return { status: 202 };
     const reply = (result: unknown) => ({ status: 200, body: { jsonrpc: "2.0", id: msg.id, result } });
+    if (msg.method === "initialize" && (this.opts.initFailures ?? 0) > 0) {
+      this.opts.initFailures! -= 1;
+      return { status: 503, body: { message: "busy" } };
+    }
     if (msg.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake" } });
     if (msg.method === "tools/list") return reply({ tools: [{ name: "get_vendor_catalog" }, { name: "confirm_checkout" }] });
     if (msg.method !== "tools/call") return { status: 200, body: { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "no such method" } } };
@@ -163,11 +180,17 @@ export class FakeChowdeck {
 
     switch (name) {
       case "get_saved_addresses":
+        if (this.opts.addressDelayMs) await new Promise((r) => setTimeout(r, this.opts.addressDelayMs));
         return ok([{ id: 11, pretty_name: "Home", city: "Lekki", state: "Lagos", country: "NG", active: true }]);
       case "search_vendors":
         return ok([{ id: 501, name: `Mama Put${bad}`, vendor_type: "restaurant", is_open: true, is_temporarily_unavailable: false, currency: "NGN", location: "Yaba", minimum_delivery_time: 11, maximum_delivery_time: 21, delivery_price: 55000, minimum_order_amount: 250000 }]);
       case "get_vendor_catalog":
-        return ok(CATALOG.map((i) => ({ ...i, name: i.name + bad })), { meta: { has_more: false } });
+      {
+        const all = CATALOG.map((i) => ({ ...i, name: i.name + bad, currency: this.opts.catalogCurrency ?? "NGN" }));
+        const size = this.opts.pageSize ?? all.length;
+        const page = Number(args.page ?? 1);
+        return ok(all.slice((page - 1) * size, page * size), { meta: { has_more: page * size < all.length } });
+      }
       case "get_cart":
         return this.hasCart ? ok({ id: "cart-1", items: this.cartItems }) : fail("No active cart for this vendor");
       case "create_cart":
@@ -181,12 +204,14 @@ export class FakeChowdeck {
         }
         this.hasCart = true;
         const extra = Array.from({ length: this.opts.extraServerItems ?? 0 }, (_, n) => ({ item_id: 900 + n, type: "menu", quantity: 1 }));
+        if (this.opts.cartReply) return ok(this.opts.cartReply(this.cartItems));
         return ok({ id: "cart-1", items: [...this.cartItems, ...extra, { item_id: 44899, type: "container", quantity: 1 }] });
       }
       case "get_payment_options":
         return ok([{ type: "wallet", pretty_name: "Chowdeck wallet", is_current_active: true }]);
       case "prepare_checkout": {
         if (this.opts.emptyWallet) return reply({ isError: true, structuredContent: { status: "failed", code: 400, message: "Insufficient funds in wallet", data: { shortfall: 180000, currency: "NGN" } } });
+        if (this.opts.prepareDelayMs) await new Promise((r) => setTimeout(r, this.opts.prepareDelayMs));
         const subtotal = this.cartItems.reduce((sum, i) => {
           const base = CATALOG.find((c) => c.id === i.item_id)?.price ?? 0;
           const mods = (i.modifiers ?? []).reduce((m, x) => m + modPrice(x.menu_group_id, x.id) * x.quantity, 0);
@@ -198,11 +223,13 @@ export class FakeChowdeck {
         const amounts: Record<string, number> = { subtotal, delivery_fee: 100000, service_fee: 20000 };
         if (!this.opts.omitTotal) amounts.payable = subtotal + 120000;
         const expires = this.opts.expiresAt === undefined ? new Date(Date.now() + 5 * 60_000).toISOString() : this.opts.expiresAt;
-        return ok({ checkout_id: id, ...(expires === null ? {} : { expires_at: expires }), quote: { fingerprint, currency: "NGN", amounts }, payment: { method: args.payment_method } });
+        return ok({ checkout_id: id, ...(expires === null ? {} : { expires_at: expires }), quote: { fingerprint, ...(this.opts.quoteCurrency === null ? {} : { currency: this.opts.quoteCurrency ?? "NGN" }), amounts }, payment: { method: args.payment_method } });
       }
       case "confirm_checkout": {
         if (this.opts.confirm === "hang") return "hang";
         if (this.opts.confirm === "http500") return { status: 500, body: { message: "oops" } };
+        if (this.opts.confirm === "noResult") return { status: 200, body: { jsonrpc: "2.0", id: msg.id } };
+        if (this.opts.confirm === "statusError") return reply({ structuredContent: { status: "error", message: "payment needs verification" }, content: [] });
         if (this.opts.confirm === "textError") return reply({ isError: true, content: [{ type: "text", text: "Unexpected error" }] });
         if (this.opts.confirm === "fail") return fail(`Payment declined${bad}`);
         if (this.opts.confirmDelayMs) await new Promise((r) => setTimeout(r, this.opts.confirmDelayMs));

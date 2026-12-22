@@ -101,11 +101,13 @@ const PAYABLE_KEYS = [
 
 /** The quote's payable amount in minor units, with the key it came from; null if not identifiable. */
 export function quoteTotal(quote: unknown): { minor: number; key: string } | null {
-  for (const scope of ["amounts", ""]) {
-    for (const key of PAYABLE_KEYS) {
-      const path = scope ? `${scope}.${key}` : key;
+  for (const key of PAYABLE_KEYS) {
+    for (const path of [`amounts.${key}`, key]) {
       const v = get(quote, path);
-      if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return { minor: v, key: path };
+      if (v === undefined) continue;
+      // The best-named field decides. If it is there but unusable, a lesser field must not
+      // stand in for it: the total is then unknown and ordering stays off.
+      return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? { minor: v, key: path } : null;
     }
   }
   return null;

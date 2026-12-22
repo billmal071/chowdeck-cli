@@ -105,3 +105,13 @@ test("a quote's expiry is read only from a full timestamp with a time zone", () 
   assert.equal(expiryMs("2026-12-22T18:03:00.500+01:00"), Date.UTC(2026, 11, 22, 17, 3, 0, 500));
   for (const bad of ["2026-12-22T17:03:00", "2026-12-22", "soon", "", 1798000000000, null, undefined]) assert.equal(expiryMs(bad), null, String(bad));
 });
+
+test("a total that is present but not a valid amount stops the search instead of falling through to another field", () => {
+  assert.equal(quoteTotal({ amounts: { payable: "820000", total: 700000 } }), null);
+  assert.equal(quoteTotal({ payable: -5, amounts: { total: 700000 } }), null);
+});
+
+test("a field that says what is payable wins over a general total, wherever each is", () => {
+  assert.deepEqual(quoteTotal({ payable: 500, amounts: { total: 900 } }), { minor: 500, key: "payable" });
+  assert.deepEqual(quoteTotal({ amounts: { payable: 500, total: 900 } }), { minor: 500, key: "amounts.payable" });
+});

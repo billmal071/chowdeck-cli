@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import type { Env } from "./env.js";
+import { clean } from "./fields.js";
 import { windowsTool } from "./keychain.js";
 import type { Store } from "./store.js";
 
@@ -83,6 +84,7 @@ export async function discover(mcpUrl: string): Promise<{ resource: string; meta
   if (!sameUrl(resource, mcpUrl)) throw new Error(`${u.origin} names a different resource (${resource}) from the one asked for (${mcpUrl})`);
   const servers = prm.authorization_servers as string[] | undefined;
   if (!servers?.[0]) throw new Error("the MCP server did not name an authorization server");
+  if (!secureUrl(servers[0])) throw new Error(`the sign-in address ${servers[0]} must use https`);
   const meta = (await getJson(`${servers[0].replace(/\/$/, "")}/.well-known/oauth-authorization-server`)) as unknown as AuthServerMetadata;
   if (!meta.authorization_endpoint || !meta.token_endpoint) throw new Error("authorization server metadata is incomplete");
   if (!sameUrl(String(meta.issuer), servers[0])) throw new Error(`${servers[0]} names a different issuer (${String(meta.issuer)})`);
@@ -125,20 +127,20 @@ async function tokenRequest(tokenEndpoint: string, form: Record<string, string>)
   });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || typeof body.access_token !== "string") {
-    const why = [body.error, body.error_description].filter(Boolean).join(": ") || `HTTP ${res.status}`;
+    const why = clean([body.error, body.error_description].filter(Boolean).map(String).join(": ")) || `HTTP ${res.status}`;
     throw new Error(`token request failed (${why})`);
   }
   return body;
 }
 
-function toTokens(body: Record<string, unknown>, base: Omit<Tokens, "access_token" | "expires_at" | "refresh_token" | "scope">, previousRefresh?: string): Tokens {
+function toTokens(body: Record<string, unknown>, base: Omit<Tokens, "access_token" | "expires_at" | "refresh_token" | "scope">, previousRefresh?: string, previousScope?: string): Tokens {
   return {
     ...base,
     access_token: body.access_token as string,
     // Refresh tokens rotate: keep the new one; fall back to the old one only if none was returned.
     refresh_token: (body.refresh_token as string | undefined) ?? previousRefresh,
     expires_at: Date.now() + Number(body.expires_in ?? 3600) * 1000,
-    scope: body.scope as string | undefined,
+    scope: (body.scope as string | undefined) ?? previousScope, // a renewal need not repeat it
   };
 }
 
@@ -172,7 +174,7 @@ export async function refreshTokens(t: Tokens): Promise<Tokens> {
     resource: t.resource,
   });
   const { access_token: _a, expires_at: _e, refresh_token: _r, scope: _s, ...base } = t;
-  return toTokens(body, base, t.refresh_token);
+  return toTokens(body, base, t.refresh_token, t.scope);
 }
 
 /** The program that opens a URL in the user's browser. */
@@ -189,7 +191,9 @@ function openBrowser(url: string): void {
   }
 }
 
-const page = (title: string, text: string) =>
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const page = (title: string, raw: string, text = escapeHtml(raw)) =>
   `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font-family:system-ui;padding:3rem"><h1>${title}</h1><p>${text}</p></body>`;
 
 /** Checks the client document the way Chowdeck does, so a moved or broken one fails with a clear reason. */
@@ -233,7 +237,8 @@ export async function login(
       }
       const q = u.searchParams;
       if (u.pathname !== "/callback" || q.get("state") !== state) {
-        res.writeHead(u.pathname === "/callback" ? 400 : 404).end();
+        if (u.pathname !== "/callback") res.writeHead(404).end();
+        else res.writeHead(400, { "Content-Type": "text/html" }).end(page("Not this sign-in", "This is not the answer to the sign-in that chowdeck is waiting for. Go back to the terminal and run `chowdeck login` again if it does not finish."));
         return;
       }
       const fail = (why: string) => {
