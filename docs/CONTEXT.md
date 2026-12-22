@@ -10,7 +10,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (104 tests; line coverage 93%); see "Not yet tested" under Decisions |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (109 tests; line coverage 93%); see "Not yet tested" under Decisions |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
@@ -64,10 +64,11 @@ Do these on the computer that is signed in. A cloud session can't sign in.
    - `quoteTotal` in `src/fields.ts`: replace the guessed list of names with the real field for the amount to pay. Check it equals items + packaging + delivery + fees - discounts, and matches the Chowdeck app. Decide what counts against the spend cap when a voucher or a wallet/card split applies.
    - `cartIdOf` and the order ID lookup in `src/cli.ts` also try several names; keep only the real ones once seen.
    - Copy the real shape into `src/testing/fakeChowdeck.ts`, then run `npm test`.
-   - `cart show` and its estimate assume naira.
    - `expires_at` must be a full timestamp with a time zone (as in `2026-12-22T17:03:00Z`) or the CLI refuses to order. If the real one differs, change `expiryMs` in `src/fields.ts` to match it.
    - These checks refuse when the reply is not shaped as guessed, so a real reply may show they need the real names (each says "rerun with --json and report it"):
      - `quote` needs the cart reply's lines at `data.items`, `data.cart_items` or `data.cart.items`, each with `item_id` and `quantity` (`cartMismatch` in `src/cart.ts`).
+     - `quote` treats a `get_cart` error as "no cart yet" only when the reply's `status` is "failed". If the real "no cart" answer is shaped differently, every first quote for a vendor fails.
+     - `quote` compares choices only when the cart reply lists `modifiers` (with `menu_group_id`, `id`, `quantity`) on a line, and refuses any line whose `type` is not `menu` or `container`.
      - `quote` needs `quote.currency` to be NGN, GHS, XAF or XOF.
      - `order --confirm` counts a reply as an order only when its `status` is "success".
      - `--tip` needs the menu item's `currency`, recorded when it is added. A cart filled before 2026-12-22 has none: clear it and add the items again.

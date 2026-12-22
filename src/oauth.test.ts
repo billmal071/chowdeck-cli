@@ -181,18 +181,15 @@ test("on Windows the browser is opened by its full path, not by a name looked up
 
 test("text from the sign-in response is escaped on the page shown in the browser", async () => {
   const store = new Store("production");
-  let shown = "";
+  let shown: Promise<string> = Promise.resolve("");
   await assert.rejects(
     login(callbackEnv(), store, {
       open: (u) =>
-        void fetch(`http://127.0.0.1:53998/callback?iss=${encodeURIComponent(fake.base)}&error=denied&error_description=${encodeURIComponent("<script>x</script>")}&state=${new URL(u).searchParams.get("state")}`)
-          .then((r) => r.text())
-          .then((t) => (shown = t)),
+        void (shown = fetch(`http://127.0.0.1:53998/callback?iss=${encodeURIComponent(fake.base)}&error=denied&error_description=${encodeURIComponent("<script>x</script>")}&state=${new URL(u).searchParams.get("state")}`).then((r) => r.text())),
       timeoutMs: 10_000,
     }),
     /Chowdeck returned denied/,
   );
-  await new Promise((r) => setTimeout(r, 100));
-  assert.match(shown, /Sign-in failed/);
-  assert.doesNotMatch(shown, /<script>/);
+  assert.match(await shown, /Sign-in failed/);
+  assert.doesNotMatch(await shown, /<script>/);
 });

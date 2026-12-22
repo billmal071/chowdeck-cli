@@ -1,7 +1,7 @@
 // The local cart is the source of truth. On `quote` it is sent to Chowdeck in full
 // (create_cart, or update_cart for an existing cart, zeroing lines removed since the last sync).
 import { createHash } from "node:crypto";
-import type { Cart, CartItem } from "./store.js";
+import type { Cart, CartItem, Settings } from "./store.js";
 import { available, get, groupOptions, groupRule, idArg, modifierGroups, name, pick, price, text } from "./fields.js";
 
 export const MAX_QTY = 50;
@@ -67,8 +67,9 @@ export function updateItems(cart: Cart) {
 }
 
 /** Identifies exactly what was quoted, so a changed cart or address can't be ordered on an old quote. */
-export function cartHash(cart: Cart, addressId: string | number | null): string {
-  const body = JSON.stringify({ v: cart.vendor_id, a: addressId, i: wireItems(cart), n: [cart.vendor_note ?? "", cart.delivery_note ?? ""] });
+export function cartHash(cart: Cart, addressId: string | number | null, payment?: Settings["payment"]): string {
+  const pay = payment ? [payment.method, payment.payment_method_id ?? "", !!payment.split_payment_with_wallet] : [];
+  const body = JSON.stringify({ v: cart.vendor_id, a: addressId, i: wireItems(cart), n: [cart.vendor_note ?? "", cart.delivery_note ?? ""], p: pay });
   return createHash("sha256").update(body).digest("hex");
 }
 
@@ -110,26 +111,48 @@ export function checkLine(item: unknown, quantity: number, modifiers: NonNullabl
 export const quantityOf = (cart: Cart, itemId: string | number): number =>
   cart.items.filter((i) => String(i.item_id) === String(itemId)).reduce((n, i) => n + i.quantity, 0);
 
-/** Why Chowdeck's cart lines differ from the local ones, or null when they hold the same items. */
+/**
+ * Why the lines of Chowdeck's cart differ from the local ones, or null when they hold the same
+ * items, choices and quantities. Packaging lines (type "container") are Chowdeck's own. A line of
+ * any other kind was not sent by this CLI. If the reply lists no choices on any line, only items
+ * and quantities can be compared.
+ */
 export function cartMismatch(cart: Cart, serverLines: Record<string, unknown>[]): string | null {
-  const count = (pairs: [string, number][]) => {
+  const tally = (pairs: [string, number][]) => {
     const m = new Map<string, number>();
-    for (const [id, q] of pairs) m.set(id, (m.get(id) ?? 0) + q);
+    for (const [key, q] of pairs) m.set(key, (m.get(key) ?? 0) + q);
     return m;
   };
-  const server: [string, number][] = [];
+  const differ = (mine: Map<string, number>, theirs: Map<string, number>) => {
+    for (const key of new Set([...mine.keys(), ...theirs.keys()])) {
+      if (mine.get(key) !== theirs.get(key)) return `item ${key}: ${mine.get(key) ?? 0} here, ${theirs.get(key) ?? 0} on Chowdeck`;
+    }
+    return null;
+  };
+  const choices = (mods: unknown): string =>
+    (Array.isArray(mods) ? mods : [])
+      .map((m) => `${text(get(m, "menu_group_id"))}:${text(get(m, "id"))}x${text(get(m, "quantity"))}`)
+      .sort()
+      .join(",");
+
+  const byItem: [string, number][] = [];
+  const byChoice: [string, number][] = [];
+  let listsChoices = false;
   for (const line of serverLines) {
+    const type = get(line, "type");
+    if (type === "container") continue;
+    if (type !== undefined && type !== null && type !== "menu") return `a line of type ${text(type)} that this CLI did not send`;
     const id = get(line, "item_id");
     const q = get(line, "quantity");
     if ((typeof id !== "string" && typeof id !== "number") || typeof q !== "number") return "a line has no readable item_id and quantity";
-    if (q > 0) server.push([String(id), q]);
+    if (q <= 0) continue;
+    if (Array.isArray(get(line, "modifiers"))) listsChoices = true;
+    byItem.push([String(id), q]);
+    byChoice.push([`${id} [${choices(get(line, "modifiers"))}]`, q]);
   }
-  const mine = count(cart.items.map((i) => [String(i.item_id), i.quantity]));
-  const theirs = count(server);
-  for (const id of new Set([...mine.keys(), ...theirs.keys()])) {
-    if (mine.get(id) !== theirs.get(id)) return `item ${id}: ${mine.get(id) ?? 0} here, ${theirs.get(id) ?? 0} on Chowdeck`;
-  }
-  return null;
+  const items = differ(tally(cart.items.map((i) => [String(i.item_id), i.quantity])), tally(byItem));
+  if (items || !listsChoices) return items;
+  return differ(tally(cart.items.map((i) => [`${i.item_id} [${choices(i.modifiers)}]`, i.quantity])), tally(byChoice));
 }
 
 /** Items only, before packaging, delivery and fees; null when any line's price is unknown. */

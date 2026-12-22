@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addLine, cartHash, parseModifier, updateItems, wireItems } from "./cart.js";
+import { addLine, cartHash, cartMismatch, parseModifier, updateItems, wireItems } from "./cart.js";
 import { quoteTotal } from "./fields.js";
 import { formatMoney, toMinor } from "./money.js";
 import type { Cart } from "./store.js";
@@ -36,6 +36,8 @@ test("the quote hash changes with the cart, notes or address", () => {
   assert.equal(cartHash({ ...c, items: [{ item_id: 302, quantity: 1, label: "renamed" }] }, 11), h, "labels are local only");
   assert.notEqual(cartHash({ ...c, items: [{ item_id: 302, quantity: 2 }] }, 11), h);
   assert.notEqual(cartHash(c, 12), h);
+  assert.equal(cartHash(c, 11, { method: "wallet" }), cartHash(c, 11, { method: "wallet" }));
+  assert.notEqual(cartHash(c, 11, { method: "wallet" }), cartHash(c, 11, { method: "card", payment_method_id: "77" }), "the payment method is part of what was quoted");
   assert.notEqual(cartHash({ ...c, delivery_note: "gate 2" }, 11), h);
 });
 
@@ -61,4 +63,20 @@ test("notes for one vendor are not carried to another", () => {
   assert.equal(next.delivery_note, undefined);
   const same = addLine(emptied, 501, { item_id: 1, quantity: 1 });
   assert.equal(same.vendor_note, "No pepper");
+});
+
+test("Chowdeck's cart must hold the same items, choices and quantities, and nothing of a kind that was not sent", () => {
+  const cart: Cart = { vendor_id: 501, items: [{ item_id: 301, quantity: 1, modifiers: [parseModifier("9:91")] }, { item_id: 302, quantity: 2 }], synced: [] };
+  const chicken = { item_id: 301, type: "menu", quantity: 1, modifiers: [{ id: 91, menu_group_id: 9, quantity: 1 }] };
+  const water = { item_id: 302, type: "menu", quantity: 2 };
+  const pack = { item_id: 44899, type: "container", quantity: 1 };
+  assert.equal(cartMismatch(cart, [chicken, water, pack]), null);
+  assert.equal(cartMismatch(cart, [water, chicken]), null);
+  assert.match(cartMismatch(cart, [chicken, water, { item_id: 777, type: "combo", quantity: 3 }])!, /a line of type combo/);
+  assert.match(cartMismatch(cart, [{ ...chicken, modifiers: [{ id: 92, menu_group_id: 9, quantity: 1 }] }, water])!, /item 301/);
+  assert.match(cartMismatch(cart, [chicken, { ...water, quantity: 3 }])!, /item 302: 2 here, 3 on Chowdeck/);
+  assert.match(cartMismatch(cart, [chicken, water, { item_id: 999, type: "menu", quantity: 1 }])!, /item 999/);
+  assert.match(cartMismatch(cart, [chicken, { type: "menu" }])!, /no readable item_id and quantity/);
+  // A reply that lists no choices at all can only be compared by item and quantity.
+  assert.equal(cartMismatch(cart, [{ item_id: 301, type: "menu", quantity: 1 }, water]), null);
 });
