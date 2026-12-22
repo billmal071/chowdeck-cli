@@ -41,14 +41,27 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 - **TypeScript**, Node 20+, no runtime dependencies (hand-written MCP and OAuth clients, Node's `fetch`).
 - **Local cart is the source of truth**; it is sent to Chowdeck in full on `quote`.
-- **Modifiers by ID** (`--modifier GROUP_ID:OPTION_ID`), because option field names are undocumented and names can be ambiguous.
+- **Modifiers by ID** (`--modifier GROUP_ID:OPTION_ID`), because names can be ambiguous.
 - **Fail closed on money**: no identified payable total, no order.
 - **Repo:** https://github.com/billmal071/chowdeck-cli (public, `main`). Commits are authored as `billmal071 <5255082+billmal071@users.noreply.github.com>` with no AI trailers, at the user's request. License MIT.
 
 ## Next steps
 
-1. (Done) GitHub Pages is live and Chowdeck accepts the client document.
-2. User tops up the wallet (or saves a card), keeps `config --max-spend 1`, runs `chowdeck quote --json` and shares its structure with `scripts/shape.mjs`.
-3. Match `quoteTotal` and the fake server to it; re-run `npm test`.
-4. One small real order the user approves (or a sandbox order, if Chowdeck provisions an account), then check `status` and `timeline`.
-5. Publish to npm.
+Do these on the computer that is signed in. A cloud session can't sign in.
+
+1. **Get a real quote.** Blocked until the user funds the wallet or saves a card in the Chowdeck app. Set `chowdeck config --max-spend 1` first so the CLI refuses to order. Then:
+   ```bash
+   chowdeck quote --json > quote.json 2> quote-error.txt
+   node scripts/shape.mjs quote.json
+   ```
+   With a card, look at `chowdeck pay options --json` first: a card's fields are unseen, and `pay use card` needs its ID.
+2. **Match the code to it.**
+   - `quoteTotal` in `src/fields.ts`: replace the guessed list of names with the real field for the amount to pay. Check it equals items + packaging + delivery + fees - discounts, and matches the Chowdeck app. Decide what counts against the spend cap when a voucher or a wallet/card split applies.
+   - `cartIdOf` and the order ID lookup in `src/cli.ts` also try several names; keep only the real ones once seen.
+   - Copy the real shape into `src/testing/fakeChowdeck.ts`, then run `npm test`.
+   - `cart show` and its estimate assume naira.
+3. **One small real order.** The user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
+4. **Update the "Still early" notes** in `README.md` and `docs/index.html`, and the status table above.
+5. **Try the skill with a real agent** (`chowdeck skill install`) with the cap at 1: it should ask about required options, show the whole quote and stop for approval.
+6. **Publish to npm** from the user's account. `chowdeck-cli` was free on 2026-12-22. Then make `npm install -g chowdeck-cli` the install step in the README, website and skill.
+7. Later: test sign-in storage on macOS and Windows; delete `docs/outreach/` if the user agrees, since it is public on the website.
