@@ -42,7 +42,10 @@ export function addLine(cart: Cart, vendorId: string | number, item: CartItem): 
     if (items.length >= MAX_LINES) throw new Error(`at most ${MAX_LINES} lines in a cart`);
     items.push(item);
   }
-  return { ...cart, vendor_id: vendorId, items };
+  // Notes are written for one vendor; they don't follow the cart to another.
+  const moved = cart.vendor_id !== null && String(cart.vendor_id) !== String(vendorId);
+  const { vendor_note: _v, delivery_note: _d, currency: _c, ...rest } = cart;
+  return { ...(moved ? rest : cart), vendor_id: vendorId, items };
 }
 
 const wire = (i: CartItem, quantity = i.quantity) => ({
@@ -70,11 +73,13 @@ export function cartHash(cart: Cart, addressId: string | number | null): string 
 }
 
 /** Checks a line against the menu before it goes in the cart. Returns its unit price for estimates. */
-export function checkLine(item: unknown, quantity: number, modifiers: NonNullable<CartItem["modifiers"]>, itemCmd: string): number | undefined {
+export function checkLine(item: unknown, quantity: number, modifiers: NonNullable<CartItem["modifiers"]>, itemCmd: string, inCart = 0): number | undefined {
   const label = name(item) || "this item";
   if (!available(item)) throw new Error(`${label} is sold out`);
   const most = get(item, "maximum_quantity");
-  if (typeof most === "number" && most > 0 && quantity > most) throw new Error(`${label} is limited to ${most} per order`);
+  if (typeof most === "number" && most > 0 && quantity + inCart > most) {
+    throw new Error(`${label} is limited to ${most} per order${inCart ? ` and the cart already has ${inCart}` : ""}`);
+  }
 
   const groups = modifierGroups(item);
   let unit = price(item);
@@ -96,9 +101,35 @@ export function checkLine(item: unknown, quantity: number, modifiers: NonNullabl
       const choices = groupOptions(g).filter(available).map((o) => `${name(o)} (${text(pick(g, "id"))}:${text(pick(o, "id"))})`);
       throw new Error(`${label} needs ${min === 1 ? "a choice" : `${min} choices`} for "${name(g)}": ${choices.slice(0, 12).join(", ")}${choices.length > 12 ? ", and more" : ""}. See \`${itemCmd}\``);
     }
-    if (max !== undefined && picked.length > max) throw new Error(`"${name(g)}" allows at most ${max} choice${max === 1 ? "" : "s"}`);
+    if (max !== undefined && picked.reduce((n, m) => n + m.quantity, 0) > max) throw new Error(`"${name(g)}" allows at most ${max} choice${max === 1 ? "" : "s"}`);
   }
   return unit;
+}
+
+/** How many of an item the cart holds, over all its lines. */
+export const quantityOf = (cart: Cart, itemId: string | number): number =>
+  cart.items.filter((i) => String(i.item_id) === String(itemId)).reduce((n, i) => n + i.quantity, 0);
+
+/** Why Chowdeck's cart lines differ from the local ones, or null when they hold the same items. */
+export function cartMismatch(cart: Cart, serverLines: Record<string, unknown>[]): string | null {
+  const count = (pairs: [string, number][]) => {
+    const m = new Map<string, number>();
+    for (const [id, q] of pairs) m.set(id, (m.get(id) ?? 0) + q);
+    return m;
+  };
+  const server: [string, number][] = [];
+  for (const line of serverLines) {
+    const id = get(line, "item_id");
+    const q = get(line, "quantity");
+    if ((typeof id !== "string" && typeof id !== "number") || typeof q !== "number") return "a line has no readable item_id and quantity";
+    if (q > 0) server.push([String(id), q]);
+  }
+  const mine = count(cart.items.map((i) => [String(i.item_id), i.quantity]));
+  const theirs = count(server);
+  for (const id of new Set([...mine.keys(), ...theirs.keys()])) {
+    if (mine.get(id) !== theirs.get(id)) return `item ${id}: ${mine.get(id) ?? 0} here, ${theirs.get(id) ?? 0} on Chowdeck`;
+  }
+  return null;
 }
 
 /** Items only, before packaging, delivery and fees; null when any line's price is unknown. */

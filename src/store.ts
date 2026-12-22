@@ -40,6 +40,8 @@ export interface Cart {
   synced_vendor_id?: string | number | null;
   vendor_note?: string;
   delivery_note?: string;
+  /** The currency of the vendor's menu, as seen when an item was added. */
+  currency?: string;
 }
 
 export type CheckoutState = "prepared" | "confirming" | "confirmed" | "failed" | "unknown";
@@ -102,10 +104,13 @@ export class Store {
   saveCheckout = (c: PendingCheckout) => this.write("checkout.json", c);
   clearCheckout = () => rm(join(this.dir, "checkout.json"), { force: true });
 
-  /** Runs `fn` as the only chowdeck command reading and changing the checkout. Keep it short: no network calls. */
+  /**
+   * Runs `fn` as the only chowdeck command reading and changing the cart, settings or checkout.
+   * Read inside it what you are about to change. Keep it short: no network calls.
+   */
   async lockCheckout<T>(fn: () => Promise<T>): Promise<T> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
-    return withLock(join(this.dir, "checkout.lock"), "another chowdeck command is still using the checkout", fn);
+    return withLock(join(this.dir, "checkout.lock"), "another chowdeck command is still using the cart or checkout", fn);
   }
 
   /** Append-only log of every order attempt and result. */
@@ -114,10 +119,17 @@ export class Store {
     await appendFile(join(this.dir, "orders.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", { mode: 0o600 });
   }
 
+  /** Every logged entry. A line that can't be read (a crash mid-write) is returned as `damaged`. */
   async history(): Promise<Record<string, unknown>[]> {
     try {
       const text = await readFile(join(this.dir, "orders.jsonl"), "utf8");
-      return text.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+      return text.split("\n").filter(Boolean).map((l) => {
+        try {
+          return JSON.parse(l) as Record<string, unknown>;
+        } catch {
+          return { event: "damaged" };
+        }
+      });
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw e;

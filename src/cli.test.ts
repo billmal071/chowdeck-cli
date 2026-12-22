@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { withLock } from "./lock.js";
 import { Session } from "./session.js";
 import { FakeChowdeck, type FakeOptions } from "./testing/fakeChowdeck.js";
 
@@ -176,7 +177,7 @@ test("ordering is disabled when the quote's payable total can't be identified", 
 test("extra items already in Chowdeck's cart block the quote", async () => {
   const { fake, run } = await filledCart({ extraServerItems: 1 });
   try {
-    assert.match((await run("quote")).err, /has 3 item lines but this cart has 2/);
+    assert.match((await run("quote")).err, /does not match this cart \(item 900: 0 here, 1 on Chowdeck\)/);
     assert.equal(fake.calls.filter((c) => c.name === "prepare_checkout").length, 0);
   } finally {
     await fake.stop();
@@ -452,7 +453,8 @@ test("two confirmations at once place one order, and the other is not told that 
     const [won, lost] = both[0].code === 0 ? both : [both[1], both[0]];
     assert.match(won.out, /order id: ord-1/);
     assert.equal(lost.code, 1);
-    assert.match(lost.err, /another chowdeck command is already confirming this order/);
+    // On a slow machine the second may start after the first has finished.
+    assert.match(lost.err, /another chowdeck command is already confirming this order|already ordered \(order ord-1\)/);
     assert.doesNotMatch(lost.err, /No order was confirmed/);
     assert.match((await run("order", "--confirm")).err, /already ordered \(order ord-1\)/);
   } finally {
@@ -471,6 +473,8 @@ test("control characters in names and messages from Chowdeck never reach the ter
     const failed = await run("order", "--confirm", "--json");
     assert.match(failed.err, /Payment declined/);
     assert.doesNotMatch(failed.err, CONTROLS);
+    assert.doesNotMatch(failed.err, /^to pay: free/m, "an error cannot start a line of its own either");
+    assert.doesNotMatch((await run("order")).err, /^to pay: free/m, "nor when the saved error is shown again");
     const json = await ok("search", "jollof", "--json");
     assert.doesNotMatch(json, CONTROLS);
     assert.equal(JSON.parse(json).data[0].name.includes("\u202e"), true, "--json keeps the data, escaped");
@@ -506,4 +510,273 @@ test("an empty CHOWDECK_HOME or XDG_CONFIG_HOME does not put state in the curren
   assert.equal(existsSync(join(cwd, "production")), false);
   assert.equal(existsSync(join(cwd, "chowdeck")), false);
   assert.equal(JSON.parse(readFileSync(join(home, ".config", "chowdeck", "production", "settings.json"), "utf8")).max_spend, 5);
+});
+
+const state = (home: string, file: string) => JSON.parse(readFileSync(join(home, "production", file), "utf8"));
+const confirms = (fake: FakeChowdeck) => fake.calls.filter((c) => c.name === "confirm_checkout").length;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("an option or argument that the command does not take is refused, not ignored", async () => {
+  const { fake, run, ok } = await filledCart();
+  try {
+    await ok("quote");
+    assert.match((await run("order", "--confirm", "--max-spend", "1")).err, /--max-spend is not an option of `chowdeck order`/);
+    assert.match((await run("order", "--confirm", "--tip", "9")).err, /--tip is not an option of `chowdeck order`/);
+    assert.match((await run("order", "--confirm", "now")).err, /`chowdeck order` takes no more arguments: "now"/);
+    assert.equal(confirms(fake), 0);
+    assert.match((await run("search", "jollof", "rice")).err, /takes no more arguments: "rice"/);
+    assert.match((await run("quote", "--confirm")).err, /--confirm is not an option of `chowdeck quote`/);
+    assert.match((await run("cart", "add", "501", "302", "--tip", "5")).err, /--tip is not an option of `chowdeck cart add`/);
+    assert.match(await ok("order", "--confirm", "--json"), /ord-1/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a quote that finishes after a confirmation went wrong cannot hide the unknown outcome", async () => {
+  const { fake, run, ok, home } = await filledCart({ prepareDelayMs: 900 });
+  try {
+    await ok("quote");
+    const before = state(home, "checkout.json");
+    const slow = run("quote");
+    await sleep(450); // the second quote is now waiting for prepare_checkout
+    writeFileSync(join(home, "production", "checkout.json"), JSON.stringify({ ...before, state: "unknown" }));
+    assert.match((await slow).err, /unknown outcome/);
+    assert.equal(state(home, "checkout.json").state, "unknown");
+    assert.match((await run("order", "--confirm")).err, /unknown outcome/);
+    assert.equal(confirms(fake), 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("when a new quote fails, the earlier quote can no longer be ordered", async () => {
+  const { fake, run, ok } = await filledCart();
+  try {
+    await ok("quote");
+    fake.opts.emptyWallet = true;
+    assert.equal((await run("quote", "--tip", "500")).code, 1);
+    assert.match((await run("order", "--confirm")).err, /no prepared checkout/);
+    assert.equal(confirms(fake), 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+for (const confirm of ["noResult", "statusError"] as const) {
+  test(`a confirmation reply that does not say success (${confirm}) is an unknown outcome, not an order`, async () => {
+    const { fake, run, ok, home } = await filledCart({ confirm });
+    try {
+      await ok("quote");
+      const r = await run("order", "--confirm");
+      assert.equal(r.code, 1);
+      assert.doesNotMatch(r.out, /ordered/);
+      assert.match(r.err, /may or may not have been placed/);
+      assert.equal(state(home, "checkout.json").state, "unknown");
+      assert.equal(state(home, "cart.json").items.length, 2, "the cart is kept");
+    } finally {
+      await fake.stop();
+    }
+  });
+}
+
+test("after an unknown outcome the advice is the Chowdeck app, not the local history", async () => {
+  const { fake, run, ok } = await filledCart({ confirm: "http500" });
+  try {
+    await ok("quote");
+    const first = (await run("order", "--confirm")).err;
+    const again = (await run("order", "--confirm")).err;
+    for (const text of [first, again]) {
+      assert.match(text, /Chowdeck app/);
+      assert.doesNotMatch(text, /chowdeck history/);
+    }
+  } finally {
+    await fake.stop();
+  }
+});
+
+for (const [what, quoteCurrency] of [["no currency", null], ["a currency this CLI does not know", "RWF"]] as const) {
+  test(`a quote with ${what} is refused, so its total is never judged in the wrong units`, async () => {
+    const { fake, run } = await filledCart({ quoteCurrency });
+    try {
+      assert.match((await run("quote")).err, /currency/);
+      assert.match((await run("order", "--confirm")).err, /no prepared checkout/);
+    } finally {
+      await fake.stop();
+    }
+  });
+}
+
+test("a tip is converted in the vendor's currency, and refused when the quote comes back in another", async () => {
+  const cfa = await filledCart({ catalogCurrency: "XAF", quoteCurrency: "XAF" });
+  try {
+    await cfa.ok("quote", "--tip", "200");
+    assert.equal(cfa.fake.calls.find((c) => c.name === "prepare_checkout")!.args.tip, 200);
+  } finally {
+    await cfa.fake.stop();
+  }
+  const mixed = await filledCart({ quoteCurrency: "XAF" });
+  try {
+    assert.match((await mixed.run("quote", "--tip", "200")).err, /tip .* NGN .* XAF/);
+    assert.match((await mixed.run("order", "--confirm")).err, /no prepared checkout/);
+    assert.match((await mixed.run("quote", "--tip", "")).err, /--tip must be a non-negative amount/);
+  } finally {
+    await mixed.fake.stop();
+  }
+});
+
+test("the quote is refused unless Chowdeck's cart holds exactly the lines that were sent", async () => {
+  const unknownShape = await filledCart({ cartReply: (items) => ({ id: "cart-1", lines: items }) });
+  try {
+    assert.match((await unknownShape.run("quote")).err, /could not find the item lines in Chowdeck's cart reply/);
+    assert.equal(unknownShape.fake.calls.some((c) => c.name === "prepare_checkout"), false);
+  } finally {
+    await unknownShape.fake.stop();
+  }
+  const swapped = await filledCart({ cartReply: () => ({ id: "cart-1", items: [{ item_id: 301, type: "menu", quantity: 9 }, { item_id: 999, type: "menu", quantity: 5 }] }) });
+  try {
+    assert.match((await swapped.run("quote")).err, /Chowdeck's cart for this vendor does not match this cart/);
+    assert.equal(swapped.fake.calls.some((c) => c.name === "prepare_checkout"), false);
+  } finally {
+    await swapped.fake.stop();
+  }
+});
+
+test("a spend limit that is not a number blocks ordering", async () => {
+  const { fake, run, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    writeFileSync(join(home, "production", "settings.json"), JSON.stringify({ ...state(home, "settings.json"), max_spend: "1,000" }));
+    assert.match((await run("order", "--confirm")).err, /spend limit .* is not a positive number/);
+    assert.equal(confirms(fake), 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("choice limits count quantities, and a per-order limit counts what is already in the cart", async () => {
+  const { fake, run, ok } = await setup();
+  try {
+    await ok("address", "use", "11");
+    assert.match((await run("cart", "add", "501", "301", "--modifier", "9:91:5")).err, /"Protein" allows at most 1 choice/);
+    await ok("cart", "add", "501", "305");
+    assert.match((await run("cart", "add", "501", "305")).err, /Birthday cake is limited to 1 per order/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("an item on a later page of a short-paged menu is found", async () => {
+  const { fake, ok } = await setup({ pageSize: 2 });
+  try {
+    assert.match(await ok("item", "501", "305"), /305 {2}Birthday cake/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("two cart changes at once are both kept", async () => {
+  const { fake, run, ok } = await setup();
+  try {
+    await ok("address", "use", "11");
+    const both = await Promise.all([run("cart", "add", "501", "302"), run("cart", "add", "501", "303")]);
+    assert.deepEqual(both.map((r) => r.code), [0, 0]);
+    assert.match(await ok("cart", "show"), /Water[\s\S]*Meat pie|Meat pie[\s\S]*Water/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a setting changed while another command is working is not undone", async () => {
+  const { fake, run, ok } = await setup({ addressDelayMs: 900 });
+  try {
+    const slow = run("address", "use", "11");
+    await sleep(450);
+    await ok("config", "--max-spend", "7");
+    assert.equal((await slow).code, 0);
+    const config = JSON.parse(await ok("config", "--json"));
+    assert.equal(config.max_spend, 7);
+    assert.equal(config.address_id, 11);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a failure to reach Chowdeck is not taken to mean there is no cart there", async () => {
+  const { fake, run, ok } = await filledCart();
+  try {
+    await ok("quote");
+    await ok("cart", "remove", "2");
+    const creates = fake.calls.filter((c) => c.name === "create_cart").length;
+    fake.opts.initFailures = 1;
+    assert.equal((await run("quote")).code, 1);
+    assert.equal(fake.calls.filter((c) => c.name === "create_cart").length, creates, "the cart was not created afresh over the old one");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a note that was cleared is sent as empty, not left out", async () => {
+  const { fake, ok } = await filledCart();
+  try {
+    await ok("cart", "note", "--delivery", "Call at the gate");
+    await ok("quote");
+    await ok("cart", "note", "--delivery", "");
+    await ok("quote");
+    assert.equal(fake.calls.filter((c) => c.name === "update_cart").at(-1)!.args.customer_delivery_note, "");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("pay options does not reuse the total of an order that was already placed", async () => {
+  const { fake, run, ok } = await filledCart();
+  try {
+    await ok("quote");
+    await ok("order", "--confirm");
+    assert.match((await run("pay", "options")).err, /add something to the cart first, or pass --amount/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("history still lists orders when one line of the log is damaged", async () => {
+  const { fake, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    await ok("order", "--confirm");
+    appendFileSync(join(home, "production", "orders.jsonl"), "{half a line\n");
+    const text = await ok("history");
+    assert.match(text, /confirmed {2}order ord-1/);
+    assert.match(text, /1 damaged line/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("order --confirm waits for the lock, then acts on the checkout as it is by then", async () => {
+  for (const [change, why] of [
+    [{ state: "confirming" }, /another chowdeck command is already confirming this order/],
+    [{ expires_at: new Date(Date.now() - 60_000).toISOString() }, /the checkout changed while this command was starting; nothing was ordered/],
+  ] as const) {
+    const { fake, run, ok, home } = await filledCart();
+    try {
+      await ok("quote");
+      const file = join(home, "production", "checkout.json");
+      let ordering!: ReturnType<typeof run>;
+      // Stand in for another command that holds the lock while this one starts.
+      await withLock(join(home, "production", "checkout.lock"), "busy", async () => {
+        ordering = run("order", "--confirm");
+        await sleep(1200);
+        assert.equal(confirms(fake), 0, "nothing is confirmed while another command holds the lock");
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), ...change }));
+      });
+      const r = await ordering;
+      assert.equal(r.code, 1);
+      assert.match(r.err, why);
+      assert.equal(confirms(fake), 0);
+    } finally {
+      await fake.stop();
+    }
+  }
 });

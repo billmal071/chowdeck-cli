@@ -88,7 +88,8 @@ chowdeck status ORDER_ID
 
 - **Nothing is paid without `order --confirm`**, and only for the exact quote you last saw. If the cart, address or payment method changes, or the quote expires, you need a new one.
 - **Spending limit:** orders over your limit (₦15,000 unless you change it) are refused, and so is any quote whose total can't be read with certainty.
-- **No double orders:** if Chowdeck doesn't answer a confirmation, it is never retried. New orders are blocked until you have checked what happened.
+- **No double orders:** if Chowdeck doesn't answer a confirmation, or answers without saying it succeeded, it is never retried. New orders are blocked until you have looked in the Chowdeck app to see what happened and run `chowdeck cart clear`. `chowdeck history` lists only what this computer recorded.
+- **Your sign-in goes only to Chowdeck:** it is never sent to another server, and names and messages from Chowdeck are shown as plain text.
 - **Your sign-in is encrypted**, with its key in your system's keychain where there is one. [How it's stored](docs/INSTALL.md#how-your-sign-in-is-stored).
 - **Wallet payments need the money there first:** Chowdeck won't give a quote until your wallet covers the order.
 - **Know the limits:** asking you first is an instruction in the skill, and an agent with full shell access could ignore it. Keep your agent's permission prompts on for `chowdeck order`, and set a low spending limit.

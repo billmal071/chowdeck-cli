@@ -2,14 +2,14 @@
 // chowdeck: order food on Chowdeck from the terminal, through Chowdeck's MCP server.
 // Every command prints JSON with --json. Nothing is paid for without `order --confirm`.
 import { parseArgs } from "node:util";
-import { addLine, cartHash, checkLine, estimate, MAX_QTY, parseModifier, updateItems, wireItems } from "./cart.js";
+import { addLine, cartHash, cartMismatch, checkLine, estimate, MAX_QTY, parseModifier, quantityOf, updateItems, wireItems } from "./cart.js";
 import { resolveEnv } from "./env.js";
 import { available, clean, cleanLines, expiryMs, get, groupOptions, groupRule, idArg, list, modifierGroups, name, packaging, pick, price, quoteTotal, safeJson, text } from "./fields.js";
 import { ChowdeckError, McpClient } from "./mcp.js";
-import { formatMoney, toMinor } from "./money.js";
+import { formatMoney, knownCurrency, toMinor } from "./money.js";
 import { accessToken, login, type Tokens } from "./oauth.js";
 import { installSkill, skillText } from "./skill.js";
-import { Store, type Cart, type PendingCheckout } from "./store.js";
+import { Store, type Cart, type PendingCheckout, type Settings } from "./store.js";
 
 const usage = `chowdeck - order food on Chowdeck from the terminal
 
@@ -48,6 +48,57 @@ Other
 Options: --json for machine-readable output, --sandbox (or CHOWDECK_ENV=sandbox) for the test environment.
 Amounts given on the command line (--max-spend, --tip, --amount) are in major units, e.g. naira.`;
 
+// What each command takes. An option or argument given to a command that does not use it is
+// refused: `order --confirm --max-spend 1` must never place an order with the limit ignored.
+const ANYWHERE = ["json", "sandbox", "help"];
+const GROUPS = ["skill", "address", "cart", "pay", "vouchers"];
+const TAKES: Record<string, { opts?: string[]; args: number }> = {
+  login: { args: 0 },
+  logout: { args: 0 },
+  whoami: { args: 0 },
+  tools: { args: 0 },
+  history: { args: 0 },
+  config: { opts: ["max-spend"], args: 0 },
+  skill: { args: 0 },
+  "skill install": { opts: ["project", "dir"], args: 0 },
+  address: { args: 0 },
+  "address list": { args: 0 },
+  "address use": { args: 1 },
+  "address search": { args: 1 },
+  "address add": { opts: ["name", "house-number", "floor", "direction", "tag", "confirm"], args: 1 },
+  search: { opts: ["type", "products"], args: 1 },
+  menu: { opts: ["category", "page"], args: 1 },
+  item: { args: 2 },
+  cart: { args: 0 },
+  "cart show": { args: 0 },
+  "cart add": { opts: ["modifier", "pack"], args: 3 },
+  "cart remove": { args: 1 },
+  "cart clear": { args: 0 },
+  "cart note": { opts: ["vendor", "delivery"], args: 0 },
+  "pay options": { opts: ["amount"], args: 0 },
+  "pay use": { opts: ["split-wallet"], args: 2 },
+  quote: { opts: ["tip", "promo"], args: 0 },
+  order: { opts: ["confirm"], args: 0 },
+  status: { args: 1 },
+  timeline: { args: 1 },
+  vouchers: { args: 0 },
+  "vouchers list": { args: 0 },
+  "vouchers balances": { args: 0 },
+  "vouchers claim": { opts: ["answer"], args: 1 },
+};
+
+function checkTakes(cmd: string, pos: string[], given: string[]): void {
+  const two = `${cmd} ${pos[0] ?? ""}`;
+  if (GROUPS.includes(cmd) && pos[0] && !(two in TAKES)) return; // an unknown subcommand gets the usage line
+  const key = two in TAKES ? two : cmd in TAKES ? cmd : null;
+  if (!key) return;
+  const takes = TAKES[key]!;
+  const stray = given.find((o) => !ANYWHERE.includes(o) && !(takes.opts ?? []).includes(o));
+  if (stray) throw new Error(`--${stray} is not an option of \`chowdeck ${key}\`; nothing was done`);
+  const rest = pos.slice(key === two ? 1 : 0);
+  if (rest.length > takes.args) throw new Error(`\`chowdeck ${key}\` takes no more arguments: "${rest[takes.args]}" (put a phrase in quotes); nothing was done`);
+}
+
 async function main(argv: string[]): Promise<void> {
   const { values: v, positionals } = parseArgs({
     args: argv,
@@ -82,6 +133,7 @@ async function main(argv: string[]): Promise<void> {
   });
   const [cmd, ...pos] = positionals;
   if (!cmd || cmd === "help" || v.help) return void console.log(usage);
+  checkTakes(cmd, pos, Object.keys(v));
 
   if (cmd === "skill") {
     if (!pos[0]) return void console.log(await skillText());
@@ -100,12 +152,29 @@ async function main(argv: string[]): Promise<void> {
     if (settings.address_id === null) throw new Error("no delivery address; run `chowdeck address list` and `chowdeck address use ADDRESS_ID`");
     return settings.address_id;
   };
+  // `chowdeck history` is this computer's own record. After a confirmation with no clear answer
+  // it cannot say whether Chowdeck placed the order, so the advice is the app, never the history.
   const unknownOutcome = () =>
-    new Error("the last order confirmation has an unknown outcome. Check the Chowdeck app or `chowdeck history` before doing anything else, then run `chowdeck cart clear`.");
-  /** Drops a prepared quote after a change. An unresolved confirmation must not be dropped this way. */
-  const invalidateQuote = async () => {
+    new Error("the last order confirmation has an unknown outcome. Look in the Chowdeck app (or ask Chowdeck support) to see whether the order was placed before doing anything else, then run `chowdeck cart clear`.");
+  /** Drops a prepared quote. An unresolved confirmation must not be dropped this way. Call it holding the lock. */
+  const dropQuote = async () => {
     await assertResolved();
     await store.clearCheckout();
+  };
+  /** Drops a prepared quote after a change. */
+  const invalidateQuote = () => store.lockCheckout(dropQuote);
+  /** Changes the settings as they are now, not as they were when this command started. */
+  const updateSettings = (change: (s: Settings) => void) =>
+    store.lockCheckout(async () => {
+      const fresh = await store.settings();
+      change(fresh);
+      await store.saveSettings(fresh);
+      Object.assign(settings, fresh);
+    });
+  const capMinor = (currency: string) => {
+    const n: unknown = settings.max_spend;
+    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) throw new Error("the spend limit in your settings is not a positive number, so nothing can be checked against it; set it with `chowdeck config --max-spend AMOUNT`");
+    return toMinor(n, currency);
   };
   const confirming = () =>
     new Error("another chowdeck command is already confirming this order, or one was interrupted before it finished. Do NOT order again. Wait for it, then check the Chowdeck app before doing anything else; if no order is there, run `chowdeck cart clear`.");
@@ -115,7 +184,7 @@ async function main(argv: string[]): Promise<void> {
     if (c?.state === "unknown") throw unknownOutcome();
   };
   const amountArg = (flag: string, raw: string | undefined, currency = "NGN") => {
-    const n = Number(raw);
+    const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw);
     if (!Number.isFinite(n) || n < 0) throw new Error(`${flag} must be a non-negative amount`);
     return toMinor(n, currency);
   };
@@ -149,8 +218,7 @@ async function main(argv: string[]): Promise<void> {
       if (v["max-spend"] !== undefined) {
         const n = Number(v["max-spend"]);
         if (!Number.isFinite(n) || n <= 0) throw new Error("--max-spend must be a positive amount");
-        settings.max_spend = n;
-        await store.saveSettings(settings);
+        await updateSettings((s) => void (s.max_spend = n));
       }
       return out(
         { environment: env.name, ...settings },
@@ -254,10 +322,12 @@ async function main(argv: string[]): Promise<void> {
 
     case "history": {
       const entries = await store.history();
-      const lines = entries.map(
+      const damaged = entries.filter((e) => e.event === "damaged").length;
+      const lines = entries.filter((e) => e.event !== "damaged").map(
         (e) =>
           `${text(e.at)}  ${text(e.event)}  ${e.order_id !== undefined && e.order_id !== null ? `order ${text(e.order_id)}  ` : ""}${typeof e.total_minor === "number" ? formatMoney(e.total_minor, text(e.currency) || "NGN") : ""}`,
       );
+      if (damaged) lines.push(`(${damaged} damaged line${damaged === 1 ? "" : "s"} in the log could not be read)`);
       return out(entries, lines.length ? lines.join("\n") : "no orders yet");
     }
 
@@ -323,7 +393,9 @@ async function main(argv: string[]): Promise<void> {
       const items = list(p);
       const hit = items.find((it) => text(pick(it, "id")) === itemId);
       if (hit) return hit;
-      if (!items.length || pick(p, "meta.has_more") === false || items.length < 50) break;
+      // A short page ends the menu only when Chowdeck does not say there is more.
+      const more = pick(p, "meta.has_more");
+      if (!items.length || more === false || (more !== true && items.length < 50)) break;
     }
     throw new Error(`item ${itemId} is not in vendor ${vendor}'s in-stock catalog`);
   }
@@ -345,9 +417,10 @@ async function main(argv: string[]): Promise<void> {
       const hit = list(p, "data", "data.addresses").find((a) => text(pick(a, "id")) === pos[1]);
       if (!hit) throw new Error(`address ${pos[1]} is not one of your saved addresses`);
       await invalidateQuote();
-      settings.address_id = idArg(pos[1]);
-      settings.address_label = name(hit);
-      await store.saveSettings(settings);
+      await updateSettings((s) => {
+        s.address_id = idArg(pos[1]!);
+        s.address_label = name(hit);
+      });
       return out({ address_id: settings.address_id, label: settings.address_label }, `delivering to ${settings.address_label} (${pos[1]})`);
     }
     if (sub === "search") {
@@ -381,10 +454,11 @@ async function main(argv: string[]): Promise<void> {
       const p = await api.call("save_address", args);
       const id = pick(p, "data.id", "data.address.id", "id");
       if (id !== undefined) {
-        settings.address_id = id as string | number;
-        settings.address_label = String(v.name);
-        await store.saveSettings(settings);
         await invalidateQuote();
+        await updateSettings((s) => {
+          s.address_id = id as string | number;
+          s.address_label = String(v.name);
+        });
       }
       return out(p, `saved address ${summary}${id !== undefined ? ` (${text(id)}), now the delivery address` : ""}`);
     }
@@ -394,13 +468,18 @@ async function main(argv: string[]): Promise<void> {
   async function cartCommand(): Promise<void> {
     let cart = await store.cart();
     const sub = pos[0];
-    const changed = async (c: Cart) => {
-      await invalidateQuote();
-      await store.saveCart(c);
-    };
+    // The cart is read again inside the lock, so two commands at once each build on the other's change.
+    const change = (fn: (c: Cart) => Cart) =>
+      store.lockCheckout(async () => {
+        const next = fn(await store.cart());
+        await dropQuote();
+        await store.saveCart(next);
+        cart = next;
+      });
+    const cur = (c: Cart) => c.currency ?? "NGN";
     const show = (c: Cart) =>
       c.items.length
-        ? [`vendor: ${text(c.vendor_id)}`, ...c.items.map((i, n) => `  ${n + 1}. ${i.quantity}x ${i.label ?? `item ${i.item_id}`}${i.modifiers?.length ? ` [${i.modifiers.map((m) => `${m.menu_group_id}:${m.id}${m.quantity > 1 ? `x${m.quantity}` : ""}`).join(", ")}]` : ""}${i.unit_minor !== undefined ? `  ${formatMoney(i.unit_minor * i.quantity, "NGN")}` : ""}`), ...(estimate(c) !== null ? [`about ${formatMoney(estimate(c)!, "NGN")} before packaging, delivery and fees; \`chowdeck quote\` gives the real total`] : [])].join("\n")
+        ? [`vendor: ${text(c.vendor_id)}`, ...c.items.map((i, n) => `  ${n + 1}. ${i.quantity}x ${i.label ?? `item ${i.item_id}`}${i.modifiers?.length ? ` [${i.modifiers.map((m) => `${m.menu_group_id}:${m.id}${m.quantity > 1 ? `x${m.quantity}` : ""}`).join(", ")}]` : ""}${i.unit_minor !== undefined ? `  ${formatMoney(i.unit_minor * i.quantity, cur(c))}` : ""}`), ...(estimate(c) !== null ? [`about ${formatMoney(estimate(c)!, cur(c))} before packaging, delivery and fees; \`chowdeck quote\` gives the real total`] : [])].join("\n")
         : "the cart is empty";
     switch (sub) {
       case "add": {
@@ -410,16 +489,20 @@ async function main(argv: string[]): Promise<void> {
         if (!Number.isInteger(quantity) || quantity < 1 || quantity > MAX_QTY) throw new Error(`QTY must be 1 to ${MAX_QTY}`);
         const modifiers = (v.modifier ?? []).map(parseModifier);
         const item = await findItem(vendor, itemId);
-        const unit = checkLine(item, quantity, modifiers, `chowdeck item ${vendor} ${itemId}`);
-        cart = addLine(cart, idArg(vendor), {
-          item_id: idArg(itemId),
-          quantity,
-          ...(modifiers.length ? { modifiers } : {}),
-          ...(v.pack ? { pack_reference: v.pack } : {}),
-          label: name(item) || undefined,
-          ...(unit !== undefined ? { unit_minor: unit } : {}),
+        const currency = text(pick(item, "currency")).toUpperCase();
+        await change((c) => {
+          const sameVendor = c.vendor_id !== null && String(c.vendor_id) === String(idArg(vendor));
+          const unit = checkLine(item, quantity, modifiers, `chowdeck item ${vendor} ${itemId}`, sameVendor ? quantityOf(c, idArg(itemId)) : 0);
+          const next = addLine(c, idArg(vendor), {
+            item_id: idArg(itemId),
+            quantity,
+            ...(modifiers.length ? { modifiers } : {}),
+            ...(v.pack ? { pack_reference: v.pack } : {}),
+            label: name(item) || undefined,
+            ...(unit !== undefined ? { unit_minor: unit } : {}),
+          });
+          return knownCurrency(currency) ? { ...next, currency } : next;
         });
-        await changed(cart);
         return out(cart, `added ${quantity}x ${name(item) || `item ${itemId}`}\n${show(cart)}`);
       }
       case "show":
@@ -427,23 +510,31 @@ async function main(argv: string[]): Promise<void> {
         return out(cart, show(cart));
       case "remove": {
         const n = Number(pos[1]);
-        if (!Number.isInteger(n) || n < 1 || n > cart.items.length) throw new Error("usage: chowdeck cart remove LINE (see `chowdeck cart show`)");
-        cart = { ...cart, items: cart.items.filter((_, i) => i !== n - 1) };
-        await changed(cart);
+        await change((c) => {
+          if (!Number.isInteger(n) || n < 1 || n > c.items.length) throw new Error("usage: chowdeck cart remove LINE (see `chowdeck cart show`)");
+          return { ...c, items: c.items.filter((_, i) => i !== n - 1) };
+        });
         return out(cart, show(cart));
       }
       case "clear": {
-        const pending = await store.checkout();
-        // Keep `synced` so the next quote for the same vendor zeroes the old lines on Chowdeck.
-        cart = { vendor_id: null, items: [], synced: cart.synced, synced_vendor_id: cart.synced_vendor_id };
-        await store.saveCart(cart);
-        await store.clearCheckout();
-        return out(cart, `cart cleared${pending && pending.state !== "prepared" ? ` (the previous checkout was ${pending.state}; check \`chowdeck history\`)` : ""}`);
+        // The one command that may drop an unresolved confirmation: the user has checked what happened.
+        const pending = await store.lockCheckout(async () => {
+          const was = await store.checkout();
+          const now = await store.cart();
+          // Keep `synced` so the next quote for the same vendor zeroes the old lines on Chowdeck.
+          cart = { vendor_id: null, items: [], synced: now.synced, synced_vendor_id: now.synced_vendor_id };
+          await store.saveCart(cart);
+          await store.clearCheckout();
+          return was;
+        });
+        return out(cart, `cart cleared${pending && pending.state !== "prepared" ? ` (the previous checkout was ${pending.state}; the Chowdeck app shows whether that order was placed)` : ""}`);
       }
       case "note": {
-        if (v.vendor !== undefined) cart.vendor_note = v.vendor.slice(0, 500);
-        if (v.delivery !== undefined) cart.delivery_note = v.delivery.slice(0, 500);
-        await changed(cart);
+        await change((c) => ({
+          ...c,
+          ...(v.vendor !== undefined ? { vendor_note: v.vendor.slice(0, 500) } : {}),
+          ...(v.delivery !== undefined ? { delivery_note: v.delivery.slice(0, 500) } : {}),
+        }));
         return out(cart, `notes saved\nvendor: ${cart.vendor_note ?? ""}\ndelivery: ${cart.delivery_note ?? ""}`);
       }
       default:
@@ -454,9 +545,12 @@ async function main(argv: string[]): Promise<void> {
   async function payCommand(): Promise<void> {
     const sub = pos[0];
     if (sub === "options") {
-      const pending = await store.checkout();
-      const currency = pending?.currency ?? "NGN";
-      const amount = v.amount !== undefined ? amountArg("--amount", v.amount, currency) : (pending?.total_minor ?? estimate(await store.cart()));
+      // Only a quote that can still be ordered says what is about to be paid.
+      const last = await store.checkout();
+      const pending = last?.state === "prepared" ? last : null;
+      const cart = await store.cart();
+      const currency = pending?.currency ?? cart.currency ?? "NGN";
+      const amount = v.amount !== undefined ? amountArg("--amount", v.amount, currency) : (pending?.total_minor ?? estimate(cart));
       if (amount === null) throw new Error("add something to the cart first, or pass --amount");
       const p = await api.call("get_payment_options", { currency, amount });
       const opts = list(p, "data", "data.options", "data.payment_options");
@@ -464,11 +558,12 @@ async function main(argv: string[]): Promise<void> {
       return out(p, lines.length ? `${lines.join("\n")}\nchoose with: chowdeck pay use wallet | chowdeck pay use card PAYMENT_METHOD_ID` : JSON.stringify(p, null, 2));
     }
     if (sub === "use") {
-      if (pos[1] === "wallet") settings.payment = { method: "wallet" };
-      else if (pos[1] === "card" && pos[2]) settings.payment = { method: "card", payment_method_id: pos[2], ...(v["split-wallet"] ? { split_payment_with_wallet: true } : {}) };
+      let payment: Settings["payment"];
+      if (pos[1] === "wallet") payment = { method: "wallet" };
+      else if (pos[1] === "card" && pos[2]) payment = { method: "card", payment_method_id: pos[2], ...(v["split-wallet"] ? { split_payment_with_wallet: true } : {}) };
       else throw new Error("usage: chowdeck pay use wallet | use card PAYMENT_METHOD_ID [--split-wallet]");
       await invalidateQuote();
-      await store.saveSettings(settings);
+      await updateSettings((s) => void (s.payment = payment));
       return out(settings.payment, `paying with ${settings.payment.method}${settings.payment.payment_method_id ? ` ${settings.payment.payment_method_id}` : ""}${settings.payment.split_payment_with_wallet ? " (wallet first)" : ""}`);
     }
     throw new Error("usage: chowdeck pay options | use wallet | use card PAYMENT_METHOD_ID");
@@ -478,17 +573,22 @@ async function main(argv: string[]): Promise<void> {
     const addressId = needAddress();
     const cart = await store.cart();
     if (!cart.items.length || cart.vendor_id === null) throw new Error("the cart is empty");
-    await assertResolved();
+    // A new quote replaces the last one from the start: if this one fails, the old one must not
+    // stay orderable with a tip, promo code or payment method the user has since changed.
+    await invalidateQuote();
 
     // 1. Send the cart to Chowdeck.
     const base = {
       vendor_id: cart.vendor_id,
       address_id: addressId,
-      ...(cart.vendor_note ? { customer_vendor_note: cart.vendor_note } : {}),
-      ...(cart.delivery_note ? { customer_delivery_note: cart.delivery_note } : {}),
+      // A note that was set and then cleared is sent as empty, so the old one is not left on the order.
+      ...(cart.vendor_note !== undefined ? { customer_vendor_note: cart.vendor_note } : {}),
+      ...(cart.delivery_note !== undefined ? { customer_delivery_note: cart.delivery_note } : {}),
     };
     const existing = await api.call("get_cart", { vendor_id: cart.vendor_id }).catch((e: unknown) => {
-      if (e instanceof ChowdeckError && !e.uncertain) return null; // no active cart for this vendor
+      // Only Chowdeck's own "failed" answer means there is no cart for this vendor. A sign-in
+      // problem, a rate limit or an unreachable server says nothing about the cart.
+      if (e instanceof ChowdeckError && !e.uncertain && get(e.payload, "status") === "failed") return null;
       throw e;
     });
     const cartIdOf = (p: unknown) => pick(p, "data.cart_id", "data.id", "data.cart.id", "cart_id", "id") as string | number | undefined;
@@ -499,14 +599,21 @@ async function main(argv: string[]): Promise<void> {
         : await api.call("create_cart", { ...base, items: wireItems(cart) });
     const cartId = cartIdOf(synced) ?? existingId;
     if (cartId === undefined) throw new ChowdeckError("Chowdeck's cart reply has no recognisable cart id; rerun with --json and report it", undefined, synced);
-    await store.saveCart({ ...cart, synced: cart.items, synced_vendor_id: cart.vendor_id });
+    await store.lockCheckout(async () => {
+      // Another command may have changed the cart meanwhile: record what was sent, keep its change.
+      await store.saveCart({ ...(await store.cart()), synced: cart.items, synced_vendor_id: cart.vendor_id });
+    });
 
-    // Refuse if Chowdeck's cart holds menu items we did not send (e.g. added in the app).
-    const serverItems = list(synced, "data.items", "data.cart_items", "data.cart.items").filter((i) => !pick(i, "type") || pick(i, "type") === "menu");
-    const localLines = cart.items.length;
-    if (serverItems.length > localLines) {
-      throw new Error(
-        `your Chowdeck cart for this vendor has ${serverItems.length} item lines but this cart has ${localLines}; remove the extra items in the Chowdeck app, then quote again`,
+    // Refuse unless Chowdeck's cart holds exactly what was sent: it may have items added in the
+    // app. If its lines can't be found or read, that can't be shown, so refuse then too.
+    const linesAt = ["data.items", "data.cart_items", "data.cart.items"].find((path) => Array.isArray(get(synced, path)));
+    if (!linesAt) throw new ChowdeckError("could not find the item lines in Chowdeck's cart reply, so it can't be checked against this cart; rerun with --json and report it", undefined, synced);
+    const mismatch = cartMismatch(cart, list(synced, linesAt).filter((i) => !pick(i, "type") || pick(i, "type") === "menu"));
+    if (mismatch) {
+      throw new ChowdeckError(
+        `Chowdeck's cart for this vendor does not match this cart (${mismatch}). Remove the extra items in the Chowdeck app, then quote again`,
+        undefined,
+        synced,
       );
     }
 
@@ -521,7 +628,11 @@ async function main(argv: string[]): Promise<void> {
       if (settings.payment.split_payment_with_wallet) args.split_payment_with_wallet = true;
     }
     if (v.promo?.length) args.promo_codes = v.promo.slice(0, 10);
-    if (v.tip !== undefined) args.tip = amountArg("--tip", v.tip);
+    if (v.tip !== undefined) {
+      amountArg("--tip", v.tip); // is it an amount at all?
+      if (!cart.currency) throw new Error("this cart does not record the vendor's currency, so --tip can't be converted; run `chowdeck cart clear`, add the items again, then quote");
+      args.tip = amountArg("--tip", v.tip, cart.currency);
+    }
     const p = await api.call("prepare_checkout", args).catch((e: unknown) => {
       const short = e instanceof ChowdeckError ? get(e.payload, "data.shortfall") : undefined;
       if (typeof short !== "number") throw e;
@@ -535,7 +646,14 @@ async function main(argv: string[]): Promise<void> {
     const checkoutId = pick(p, "data.checkout_id") as string | undefined;
     const quote = pick(p, "data.quote") as Record<string, unknown> | undefined;
     const fingerprint = text(get(quote, "fingerprint"));
-    const currency = text(get(quote, "currency")) || "NGN";
+    const currency = text(get(quote, "currency")).toUpperCase();
+    // The total is in this currency's minor units. Guessing it would judge the total wrongly.
+    if (!knownCurrency(currency)) {
+      throw new ChowdeckError(`Chowdeck's quote ${currency ? `is in ${currency}, a currency this CLI does not know` : "names no currency"}, so its total can't be checked against your spend limit and nothing can be ordered from it; rerun with --json and report it`, undefined, p);
+    }
+    if (v.tip !== undefined && currency !== cart.currency) {
+      throw new ChowdeckError(`the tip was converted as ${cart.currency} but the quote is in ${currency}, so the tip may be wrong; nothing can be ordered from this quote. Rerun with --json and report it`, undefined, p);
+    }
     if (!checkoutId || !/^[0-9a-f]{64}$/i.test(fingerprint)) {
       throw new ChowdeckError("Chowdeck's checkout reply is missing checkout_id or a valid quote fingerprint; rerun with --json and report it", undefined, p);
     }
@@ -552,7 +670,10 @@ async function main(argv: string[]): Promise<void> {
       prepared_at: new Date().toISOString(),
       quote,
     };
-    await store.saveCheckout(pending);
+    await store.lockCheckout(async () => {
+      await assertResolved(); // a confirmation may have gone wrong while this quote was being prepared
+      await store.saveCheckout(pending);
+    });
 
     const amounts = get(quote, "amounts");
     const amountLines =
@@ -561,7 +682,7 @@ async function main(argv: string[]): Promise<void> {
             .filter(([, x]) => typeof x === "number")
             .map(([k, x]) => `  ${clean(k).replace(/_/g, " ")}: ${formatMoney(x as number, currency)}`)
         : [];
-    const cap = toMinor(settings.max_spend, currency);
+    const cap = capMinor(currency);
     const lines = [
       ...amountLines,
       total ? `to pay: ${formatMoney(total.minor, currency)} (from quote.${total.key})` : "to pay: not identified in the quote; ordering is disabled. Rerun with --json and report the quote.",
@@ -582,11 +703,15 @@ async function main(argv: string[]): Promise<void> {
     if (pending.state === "failed") throw new Error(`the last confirmation failed (${pending.error ?? "see history"}); run \`chowdeck quote\` again`);
     const cart = await store.cart();
     if (cartHash(cart, settings.address_id) !== pending.cart_hash) throw new Error("the cart or address changed since the quote; run `chowdeck quote` again");
-    const expires = expiryMs(pending.expires_at);
-    if (expires === null) throw new Error("the quote's expiry could not be read, so it can't be shown to be still valid; ordering is disabled. Run `chowdeck quote --json` and report the reply");
-    if (expires - Date.now() < 15_000) throw new Error("the quote has expired; run `chowdeck quote` again");
+    const assertFresh = () => {
+      const expires = expiryMs(pending.expires_at);
+      if (expires === null) throw new Error("the quote's expiry could not be read, so it can't be shown to be still valid; ordering is disabled. Run `chowdeck quote --json` and report the reply");
+      if (expires - Date.now() < 15_000) throw new Error("the quote has expired; run `chowdeck quote` again");
+    };
+    assertFresh();
+    if (!knownCurrency(pending.currency)) throw new Error("the quote's currency is not one this CLI knows, so its total can't be checked; run `chowdeck quote` again");
     if (pending.total_minor === null) throw new Error("the quote's payable total could not be identified, so the spend cap can't be checked; ordering is disabled");
-    const cap = toMinor(settings.max_spend, pending.currency);
+    const cap = capMinor(pending.currency);
     if (pending.total_minor > cap) {
       throw new Error(`the order total ${formatMoney(pending.total_minor, pending.currency)} is over your max spend of ${formatMoney(cap, pending.currency)}`);
     }
@@ -607,13 +732,18 @@ async function main(argv: string[]): Promise<void> {
     await store.lockCheckout(async () => {
       const now = await store.checkout();
       if (now?.checkout_id === pending.checkout_id && now.state === "confirming") throw confirming();
-      if (now?.checkout_id !== pending.checkout_id || now.state !== "prepared") throw new Error("the checkout changed while this command was starting; run `chowdeck order` to see where it stands");
+      // Everything above was checked on the checkout as it was read; it must still be that one.
+      if (JSON.stringify(now) !== JSON.stringify(pending)) throw new Error("the checkout changed while this command was starting; nothing was ordered. Run `chowdeck order` to see where it stands");
+      assertFresh(); // waiting for the lock takes time
       await store.saveCheckout({ ...pending, state: "confirming" });
     });
     await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
     let p: Record<string, unknown>;
     try {
       p = await api.call("confirm_checkout", { checkout_id: pending.checkout_id, fingerprint: pending.fingerprint, confirmed: true });
+      // An order counts as placed only when Chowdeck says so. A reply that is neither a refusal
+      // nor a success is as unknown as no reply.
+      if (p.status !== "success") throw new ChowdeckError("Chowdeck's reply to the confirmation did not say that it succeeded", "confirm_checkout", p, true);
     } catch (e) {
       const uncertain = !(e instanceof ChowdeckError) || e.uncertain;
       const message = (e as Error).message;
@@ -621,7 +751,7 @@ async function main(argv: string[]): Promise<void> {
       await store.log({ event: uncertain ? "confirm_unknown" : "confirm_failed", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency, error: message, payload: e instanceof ChowdeckError ? e.payload : undefined });
       throw new Error(
         uncertain
-          ? `${message}. The order may or may not have been placed. Do NOT order again: check the Chowdeck app or \`chowdeck history\` first.`
+          ? `${message}. The order may or may not have been placed. Do NOT order again: look in the Chowdeck app (or ask Chowdeck support) to see whether it was.`
           : `${message}. No order was confirmed; run \`chowdeck quote\` again to retry.`,
       );
     }

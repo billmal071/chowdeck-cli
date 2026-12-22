@@ -50,6 +50,7 @@ test("an expired access token is refreshed and the rotated refresh token is save
   const fresh = await accessToken(store, `${fake.base}/mcp`);
   assert.equal(fresh, "at2");
   assert.equal((await store.session.load<Tokens>())?.refresh_token, "rt2");
+  assert.equal((await store.session.load<Tokens>())?.scope, "catalog:read cart:write", "the scope is kept when a renewal does not repeat it");
 });
 
 test("the MCP client refreshes once on 401 and retries", async () => {
@@ -107,6 +108,7 @@ test("sign-in refuses a server that names another server's resource or issuer", 
     [/names a different resource/, (b) => ({ "/.well-known/oauth-protected-resource/mcp": { resource: "https://api.chowdeck.com/mcp", authorization_servers: [b] }, "/.well-known/oauth-authorization-server": meta(b) })],
     [/names a different issuer/, (b) => ({ "/.well-known/oauth-protected-resource/mcp": { resource: `${b}/mcp`, authorization_servers: [b] }, "/.well-known/oauth-authorization-server": { ...meta(b), issuer: "https://api.chowdeck.com" } })],
     [/must use https/, (b) => ({ "/.well-known/oauth-protected-resource/mcp": { resource: `${b}/mcp`, authorization_servers: [b] }, "/.well-known/oauth-authorization-server": { ...meta(b), token_endpoint: "http://example.com/token" } })],
+    [/sign-in address http:\/\/as\.example must use https/, (b) => ({ "/.well-known/oauth-protected-resource/mcp": { resource: `${b}/mcp`, authorization_servers: ["http://as.example"] } })],
   ];
   for (const [why, replies] of cases) {
     const s = await serve(replies);
@@ -148,6 +150,9 @@ test("stray requests to the callback port neither crash nor end the sign-in", as
     open: (u) =>
       void (async () => {
         await rawGet(53998, "//");
+        const stray = await fetch("http://127.0.0.1:53998/callback?error=access_denied");
+        assert.equal(stray.status, 400);
+        assert.match(await stray.text(), /not the answer to the sign-in/);
         await fetch("http://127.0.0.1:53998/callback?code=stolen&state=wrong").catch(() => {});
         await fetch("http://127.0.0.1:53998/favicon.ico").catch(() => {});
         await fetch(u, { redirect: "follow" });
@@ -172,4 +177,22 @@ test("on Windows the browser is opened by its full path, not by a name looked up
   assert.match(browserCommand("win32"), /^[A-Za-z]:\\.*\\explorer\.exe$/);
   assert.equal(browserCommand("darwin"), "open");
   assert.equal(browserCommand("linux"), "xdg-open");
+});
+
+test("text from the sign-in response is escaped on the page shown in the browser", async () => {
+  const store = new Store("production");
+  let shown = "";
+  await assert.rejects(
+    login(callbackEnv(), store, {
+      open: (u) =>
+        void fetch(`http://127.0.0.1:53998/callback?iss=${encodeURIComponent(fake.base)}&error=denied&error_description=${encodeURIComponent("<script>x</script>")}&state=${new URL(u).searchParams.get("state")}`)
+          .then((r) => r.text())
+          .then((t) => (shown = t)),
+      timeoutMs: 10_000,
+    }),
+    /Chowdeck returned denied/,
+  );
+  await new Promise((r) => setTimeout(r, 100));
+  assert.match(shown, /Sign-in failed/);
+  assert.doesNotMatch(shown, /<script>/);
 });

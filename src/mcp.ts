@@ -1,6 +1,8 @@
 // Minimal MCP client for Chowdeck's Streamable HTTP server: JSON-RPC over POST, no session ID.
 // Tool results carry a business payload with `status` "success" or "failed" (isError: true).
 
+import { clean } from "./fields.js";
+
 const PROTOCOL_VERSION = "2025-06-18";
 
 export class ChowdeckError extends Error {
@@ -80,9 +82,11 @@ export class McpClient {
     }
     if (msg.error) {
       const e = msg.error as { message?: string };
-      throw new ChowdeckError(e.message ?? "request failed", undefined, msg.error, true);
+      throw new ChowdeckError(typeof e.message === "string" ? clean(e.message) : "request failed", undefined, msg.error, true);
     }
-    return (msg.result ?? {}) as Record<string, unknown>;
+    // No result and no error says nothing about what happened.
+    if (msg.result === undefined || msg.result === null) throw new ChowdeckError("Chowdeck's reply had neither a result nor an error", undefined, msg, true);
+    return msg.result as Record<string, unknown>;
   }
 
   private init(): Promise<void> {
@@ -162,9 +166,10 @@ export function toolPayload(result: Record<string, unknown>): Record<string, unk
 
 function failureMessage(payload: Record<string, unknown>): string {
   const err = payload.error as { message?: string } | string | undefined;
-  return (
+  // Chowdeck's words go into an error line, so they must not be able to start a line of their own.
+  return clean(
     (typeof payload.message === "string" && payload.message) ||
-    (typeof err === "string" ? err : err?.message) ||
-    JSON.stringify(payload).slice(0, 300)
+      (typeof err === "string" ? err : typeof err?.message === "string" ? err.message : "") ||
+      JSON.stringify(payload).slice(0, 300),
   );
 }

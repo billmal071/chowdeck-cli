@@ -53,3 +53,12 @@ test("money is in minor units per currency", () => {
   assert.equal(toMinor(15000, "NGN"), 1500000);
   assert.equal(toMinor(15000, "XAF"), 15000);
 });
+
+test("notes for one vendor are not carried to another", () => {
+  const emptied: Cart = { vendor_id: 501, items: [], synced: [], vendor_note: "No pepper", delivery_note: "Gate 2" };
+  const next = addLine(emptied, 777, { item_id: 1, quantity: 1 });
+  assert.equal(next.vendor_note, undefined);
+  assert.equal(next.delivery_note, undefined);
+  const same = addLine(emptied, 501, { item_id: 1, quantity: 1 });
+  assert.equal(same.vendor_note, "No pepper");
+});
