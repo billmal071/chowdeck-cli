@@ -12,7 +12,7 @@ Bug reports, fixes and ideas are welcome. This tool spends real money, so change
 node scripts/shape.mjs reply.json
 ```
 
-Never share anything from `~/.config/chowdeck`. If you find a security problem, don't put the details in a public issue: open one that only says you have a security report, and ask for a private way to send it.
+Never share anything from `~/.config/chowdeck`. If you find a security problem, don't put the details in a public issue: see [`SECURITY.md`](SECURITY.md) for how to send it privately.
 
 ## Make a change
 

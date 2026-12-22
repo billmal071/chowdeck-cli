@@ -18,6 +18,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 | Saved sign-in | Encrypted with the key in the system keychain; verified with a real Linux keyring. macOS and Windows code is tested only with stand-ins for the system tools |
 | Sandbox | Registration is disabled; Chowdeck must provision an account (asked for on 2026-12-22 if the user sent the request). Until then use production for browsing and quotes only, with `config --max-spend 1` |
 | Cancel orders | Not possible: the MCP server has no cancellation tool |
+| CI and releases | GitHub Actions: `ci.yml` runs typecheck and tests on Node 20, 22 and 24 (Linux) and Node 22 (macOS, Windows), and checks the npm package's contents. `release.yml` publishes to npm when a GitHub release is published, through npm trusted publishing (no token in the repo); it can't work until the package exists on npm and the trusted publisher is added there. Dependabot updates npm and Actions weekly |
 
 ## Key findings (2026-12-22)
 
@@ -63,5 +64,5 @@ Do these on the computer that is signed in. A cloud session can't sign in.
 3. **One small real order.** The user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
 4. **Update the "Still early" notes** in `README.md` and `docs/index.html`, and the status table above.
 5. **Try the skill with a real agent** (`chowdeck skill install`) with the cap at 1: it should ask about required options, show the whole quote and stop for approval.
-6. **Publish to npm** from the user's account. `chowdeck-cli` was free on 2026-12-22. Then make `npm install -g chowdeck-cli` the install step in the README, website and skill.
+6. **Publish to npm** from the user's account. `chowdeck-cli` was free on 2026-12-22. Then make `npm install -g chowdeck-cli` the install step in the README, website and skill. The first publish is by hand (`npm publish`); then add the trusted publisher on npmjs.com (GitHub Actions, `billmal071/chowdeck-cli`, workflow `release.yml`, environment `npm`) so later versions publish from a GitHub release whose tag is `v` + the `package.json` version.
 7. Later: test sign-in storage on macOS and Windows; delete `docs/outreach/` if the user agrees, since it is public on the website.
