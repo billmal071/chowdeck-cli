@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import type { Env } from "./env.js";
 import { McpClient, ChowdeckError } from "./mcp.js";
-import { accessToken, authorizeUrl, checkClientDocument, discover, login, pkcePair, type Tokens } from "./oauth.js";
+import { accessToken, authorizeUrl, browserCommand, checkClientDocument, discover, login, pkcePair, refreshTokens, type Tokens } from "./oauth.js";
 import { FakeChowdeck } from "./testing/fakeChowdeck.js";
 
 process.env.CHOWDECK_KEYCHAIN = "off"; // never touch the real keychain
@@ -45,7 +47,7 @@ test("an expired access token is refreshed and the rotated refresh token is save
   const store = new Store("sandbox");
   const t = (await store.session.load<Tokens>())!;
   await store.session.save({ ...t, expires_at: Date.now() - 1000 });
-  const fresh = await accessToken(store);
+  const fresh = await accessToken(store, `${fake.base}/mcp`);
   assert.equal(fresh, "at2");
   assert.equal((await store.session.load<Tokens>())?.refresh_token, "rt2");
 });
@@ -53,7 +55,7 @@ test("an expired access token is refreshed and the rotated refresh token is save
 test("the MCP client refreshes once on 401 and retries", async () => {
   const store = new Store("sandbox");
   fake.validTokens.delete("at2"); // the server revoked the current token
-  const api = new McpClient(`${fake.base}/mcp`, (rejected) => accessToken(store, rejected));
+  const api = new McpClient(`${fake.base}/mcp`, (rejected) => accessToken(store, `${fake.base}/mcp`, rejected));
   const p = await api.call("get_saved_addresses");
   assert.equal(p.status, "success");
   assert.equal((await store.session.load<Tokens>())?.access_token, "at3");
@@ -61,7 +63,7 @@ test("the MCP client refreshes once on 401 and retries", async () => {
 
 test("a failed tool result becomes a definite (not uncertain) error", async () => {
   const store = new Store("sandbox");
-  const api = new McpClient(`${fake.base}/mcp`, (rejected) => accessToken(store, rejected));
+  const api = new McpClient(`${fake.base}/mcp`, (rejected) => accessToken(store, `${fake.base}/mcp`, rejected));
   await assert.rejects(api.call("get_cart", { vendor_id: 1 }), (e: unknown) => e instanceof ChowdeckError && !e.uncertain && /No active cart/.test(e.message));
 });
 
@@ -75,7 +77,99 @@ test("parallel commands renew an expired session only once", async () => {
   const t = (await new Store("sandbox").session.load<Tokens>())!;
   await new Store("sandbox").session.save({ ...t, expires_at: Date.now() - 1000 });
   // Each Store stands for a separate process; the fake accepts every refresh token once.
-  const got = await Promise.all(Array.from({ length: 8 }, () => accessToken(new Store("sandbox"))));
+  const got = await Promise.all(Array.from({ length: 8 }, () => accessToken(new Store("sandbox"), `${fake.base}/mcp`)));
   assert.equal(new Set(got).size, 1);
   assert.notEqual(got[0], t.access_token);
+});
+
+/** A server whose JSON replies the test chooses per path. */
+async function serve(replies: (base: string) => Record<string, unknown>): Promise<{ base: string; stop: () => void }> {
+  let base = "";
+  const server = createServer((req, res) => {
+    const body = replies(base)[req.url ?? ""];
+    res.writeHead(body ? 200 : 404, { "Content-Type": "application/json" }).end(JSON.stringify(body ?? {}));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { base, stop: () => void server.close() };
+}
+
+test("a saved sign-in is never sent to a server it was not issued for", async () => {
+  const store = new Store("sandbox");
+  assert.equal((await store.session.load<Tokens>())?.resource, `${fake.base}/mcp`);
+  await assert.rejects(accessToken(store, "https://evil.example/mcp"), /sign-in is for .*, not https:\/\/evil\.example\/mcp/);
+  await assert.rejects(accessToken(store, `${fake.base}/other`), /sign-in is for /);
+});
+
+test("sign-in refuses a server that names another server's resource or issuer", async () => {
+  const meta = (b: string) => ({ issuer: b, authorization_endpoint: `${b}/authorize`, token_endpoint: `${b}/token` });
+  const cases: [RegExp, (b: string) => Record<string, unknown>][] = [
+    [/names a different resource/, (b) => ({ "/.well-known/oauth-protected-resource/mcp": { resource: "https://api.chowdeck.com/mcp", authorization_servers: [b] }, "/.well-known/oauth-authorization-server": meta(b) })],
+    [/names a different issuer/, (b) => ({ "/.well-known/oauth-protected-resource/mcp": { resource: `${b}/mcp`, authorization_servers: [b] }, "/.well-known/oauth-authorization-server": { ...meta(b), issuer: "https://api.chowdeck.com" } })],
+    [/must use https/, (b) => ({ "/.well-known/oauth-protected-resource/mcp": { resource: `${b}/mcp`, authorization_servers: [b] }, "/.well-known/oauth-authorization-server": { ...meta(b), token_endpoint: "http://example.com/token" } })],
+  ];
+  for (const [why, replies] of cases) {
+    const s = await serve(replies);
+    try {
+      await assert.rejects(discover(`${s.base}/mcp`), why);
+    } finally {
+      s.stop();
+    }
+  }
+});
+
+test("a redirect is never followed with a token or a request in hand", async () => {
+  const store = new Store("sandbox");
+  const t = (await store.session.load<Tokens>())!;
+  const before = fake.refreshToken;
+  await assert.rejects(refreshTokens({ ...t, token_endpoint: `${fake.base}/oauth/token-moved` }));
+  assert.equal(fake.refreshToken, before, "the refresh token was not used");
+  const calls = fake.calls.length;
+  const api = new McpClient(`${fake.base}/mcp-moved`, async () => [...fake.validTokens][0]!);
+  await assert.rejects(api.call("get_saved_addresses"));
+  assert.equal(fake.calls.length, calls, "the request did not reach the server it was redirected to");
+});
+
+const callbackEnv = (): Env => ({ ...env(), name: "production", redirectPort: 53998 });
+const rawGet = (port: number, path: string) =>
+  new Promise<void>((resolve) => {
+    // fetch() would normalise the path, so write the request line by hand.
+    import("node:net").then(({ connect }) => {
+      const s = connect(port, "127.0.0.1", () => s.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`));
+      s.on("data", () => {});
+      s.on("close", () => resolve());
+      s.on("error", () => resolve());
+    });
+  });
+
+test("stray requests to the callback port neither crash nor end the sign-in", async () => {
+  const store = new Store("production");
+  const tokens = await login(callbackEnv(), store, {
+    open: (u) =>
+      void (async () => {
+        await rawGet(53998, "//");
+        await fetch("http://127.0.0.1:53998/callback?code=stolen&state=wrong").catch(() => {});
+        await fetch("http://127.0.0.1:53998/favicon.ico").catch(() => {});
+        await fetch(u, { redirect: "follow" });
+      })(),
+    timeoutMs: 10_000,
+  });
+  assert.equal(tokens.access_token, "at1");
+});
+
+test("a sign-in response without the issuer is refused when the server says it sends one", async () => {
+  const store = new Store("production");
+  await assert.rejects(
+    login(callbackEnv(), store, {
+      open: (u) => void fetch(`http://127.0.0.1:53998/callback?code=code1&state=${new URL(u).searchParams.get("state")}`).catch(() => {}),
+      timeoutMs: 10_000,
+    }),
+    /unexpected server/,
+  );
+});
+
+test("on Windows the browser is opened by its full path, not by a name looked up in the current folder", () => {
+  assert.match(browserCommand("win32"), /^[A-Za-z]:\\.*\\explorer\.exe$/);
+  assert.equal(browserCommand("darwin"), "open");
+  assert.equal(browserCommand("linux"), "xdg-open");
 });

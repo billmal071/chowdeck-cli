@@ -4,7 +4,7 @@
 import { parseArgs } from "node:util";
 import { addLine, cartHash, checkLine, estimate, MAX_QTY, parseModifier, updateItems, wireItems } from "./cart.js";
 import { resolveEnv } from "./env.js";
-import { available, get, groupOptions, groupRule, idArg, list, modifierGroups, name, packaging, pick, price, quoteTotal, text } from "./fields.js";
+import { available, clean, cleanLines, expiryMs, get, groupOptions, groupRule, idArg, list, modifierGroups, name, packaging, pick, price, quoteTotal, safeJson, text } from "./fields.js";
 import { ChowdeckError, McpClient } from "./mcp.js";
 import { formatMoney, toMinor } from "./money.js";
 import { accessToken, login, type Tokens } from "./oauth.js";
@@ -92,8 +92,8 @@ async function main(argv: string[]): Promise<void> {
 
   const env = resolveEnv(!!v.sandbox);
   const store = new Store(env.name);
-  const api = new McpClient(env.mcpUrl, (rejected) => accessToken(store, rejected), Number(process.env.CHOWDECK_TIMEOUT_MS) || 30_000);
-  const out = (data: unknown, human: string) => console.log(v.json ? JSON.stringify(data, null, 2) : human);
+  const api = new McpClient(env.mcpUrl, (rejected) => accessToken(store, env.mcpUrl, rejected), Number(process.env.CHOWDECK_TIMEOUT_MS) || 30_000);
+  const out = (data: unknown, human: string) => console.log(v.json ? safeJson(data) : cleanLines(human));
 
   const settings = await store.settings();
   const needAddress = () => {
@@ -107,9 +107,12 @@ async function main(argv: string[]): Promise<void> {
     await assertResolved();
     await store.clearCheckout();
   };
+  const confirming = () =>
+    new Error("another chowdeck command is already confirming this order, or one was interrupted before it finished. Do NOT order again. Wait for it, then check the Chowdeck app before doing anything else; if no order is there, run `chowdeck cart clear`.");
   const assertResolved = async () => {
     const c = await store.checkout();
-    if (c && (c.state === "confirming" || c.state === "unknown")) throw unknownOutcome();
+    if (c?.state === "confirming") throw confirming();
+    if (c?.state === "unknown") throw unknownOutcome();
   };
   const amountArg = (flag: string, raw: string | undefined, currency = "NGN") => {
     const n = Number(raw);
@@ -162,7 +165,7 @@ async function main(argv: string[]): Promise<void> {
 
     case "tools": {
       const tools = await api.listTools();
-      return out(tools, tools.map((t) => `${t.name}${t.description ? `  ${t.description.split("\n")[0]}` : ""}`).join("\n"));
+      return out(tools, tools.map((t) => `${text(t.name)}${t.description ? `  ${text(String(t.description).split("\n")[0])}` : ""}`).join("\n"));
     }
 
     case "address":
@@ -541,7 +544,7 @@ async function main(argv: string[]): Promise<void> {
       state: "prepared",
       checkout_id: checkoutId,
       fingerprint,
-      expires_at: (pick(p, "data.expires_at") as string | undefined) ?? null,
+      expires_at: expiryMs(pick(p, "data.expires_at")) === null ? null : (pick(p, "data.expires_at") as string),
       currency,
       total_minor: total?.minor ?? null,
       cart_hash: cartHash(cart, addressId),
@@ -556,7 +559,7 @@ async function main(argv: string[]): Promise<void> {
       amounts && typeof amounts === "object"
         ? Object.entries(amounts as Record<string, unknown>)
             .filter(([, x]) => typeof x === "number")
-            .map(([k, x]) => `  ${k.replace(/_/g, " ")}: ${formatMoney(x as number, currency)}`)
+            .map(([k, x]) => `  ${clean(k).replace(/_/g, " ")}: ${formatMoney(x as number, currency)}`)
         : [];
     const cap = toMinor(settings.max_spend, currency);
     const lines = [
@@ -564,7 +567,7 @@ async function main(argv: string[]): Promise<void> {
       total ? `to pay: ${formatMoney(total.minor, currency)} (from quote.${total.key})` : "to pay: not identified in the quote; ordering is disabled. Rerun with --json and report the quote.",
       `deliver to: ${settings.address_label || text(addressId)}`,
       `pay with: ${settings.payment.method}${settings.payment.payment_method_id ? ` ${settings.payment.payment_method_id}` : ""}`,
-      pending.expires_at ? `quote expires: ${pending.expires_at}` : "",
+      pending.expires_at ? `quote expires: ${pending.expires_at}` : "quote expires: not identified in the quote; ordering is disabled. Rerun with --json and report the quote.",
       total && total.minor > cap ? `over your max spend of ${formatMoney(cap, currency)}: raise it with \`chowdeck config --max-spend\` only if you mean to` : "",
       "Nothing has been ordered or paid. Run `chowdeck order` to review, then `chowdeck order --confirm` to place it.",
     ].filter(Boolean);
@@ -579,7 +582,9 @@ async function main(argv: string[]): Promise<void> {
     if (pending.state === "failed") throw new Error(`the last confirmation failed (${pending.error ?? "see history"}); run \`chowdeck quote\` again`);
     const cart = await store.cart();
     if (cartHash(cart, settings.address_id) !== pending.cart_hash) throw new Error("the cart or address changed since the quote; run `chowdeck quote` again");
-    if (pending.expires_at && Date.parse(pending.expires_at) - Date.now() < 15_000) throw new Error("the quote has expired; run `chowdeck quote` again");
+    const expires = expiryMs(pending.expires_at);
+    if (expires === null) throw new Error("the quote's expiry could not be read, so it can't be shown to be still valid; ordering is disabled. Run `chowdeck quote --json` and report the reply");
+    if (expires - Date.now() < 15_000) throw new Error("the quote has expired; run `chowdeck quote` again");
     if (pending.total_minor === null) throw new Error("the quote's payable total could not be identified, so the spend cap can't be checked; ordering is disabled");
     const cap = toMinor(settings.max_spend, pending.currency);
     if (pending.total_minor > cap) {
@@ -597,7 +602,14 @@ async function main(argv: string[]): Promise<void> {
 
     // From here a real, paid order may be created. Record the attempt before calling,
     // and never retry automatically: a timeout is not proof that no order was placed.
-    await store.saveCheckout({ ...pending, state: "confirming" });
+    // Two commands started together both see a prepared checkout. Only the one that marks it
+    // here goes on; the other must not confirm it, nor be told that nothing was ordered.
+    await store.lockCheckout(async () => {
+      const now = await store.checkout();
+      if (now?.checkout_id === pending.checkout_id && now.state === "confirming") throw confirming();
+      if (now?.checkout_id !== pending.checkout_id || now.state !== "prepared") throw new Error("the checkout changed while this command was starting; run `chowdeck order` to see where it stands");
+      await store.saveCheckout({ ...pending, state: "confirming" });
+    });
     await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
     let p: Record<string, unknown>;
     try {
@@ -625,9 +637,9 @@ async function main(argv: string[]): Promise<void> {
 }
 
 main(process.argv.slice(2)).catch((e: unknown) => {
-  console.error("error:", e instanceof Error ? e.message : e);
+  console.error("error:", cleanLines(e instanceof Error ? e.message : String(e)));
   if (process.argv.includes("--json") && e instanceof ChowdeckError && e.payload !== undefined) {
-    console.error(JSON.stringify(e.payload, null, 2)); // what Chowdeck actually returned
+    console.error(safeJson(e.payload)); // what Chowdeck actually returned
   }
   process.exitCode = 1;
 });

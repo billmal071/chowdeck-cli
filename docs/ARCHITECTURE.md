@@ -5,12 +5,13 @@ src/cli.ts       commands, safety checks, output (human or --json)
 src/mcp.ts       minimal MCP client: Streamable HTTP POST, JSON-RPC, one refresh-and-retry on 401
 src/oauth.ts     OAuth 2.0 + PKCE: discovery, loopback sign-in, code exchange, refresh with rotation
 src/session.ts   token storage: encryption, plain-file fallback, cross-process renewal lock
+src/lock.ts      the lock file shared by chowdeck processes, and safe takeover from a crashed owner
 src/keychain.ts  macOS Keychain, Linux Secret Service and Windows DPAPI, via system tools
 src/files.ts     atomic, user-only file writes
 src/env.ts       production / sandbox endpoints, client ID, redirect port
 src/store.ts     per-environment files under $CHOWDECK_HOME
 src/cart.ts      local cart: merging lines, wire format, zeroing removed lines, quote hash
-src/fields.ts    defensive field lookup for response fields Chowdeck's docs don't name; quote total
+src/fields.ts    defensive field lookup for response fields Chowdeck's docs don't name; quote total and expiry; stripping control characters
 src/skill.ts     `chowdeck skill`: prints or installs the bundled agent skill
 src/money.ts     minor units and formatting (NGN, GHS, XAF, XOF)
 src/testing/fakeChowdeck.ts   local fake of Chowdeck's OAuth and MCP servers for the tests
@@ -33,17 +34,23 @@ docs/oauth/client.json        the OAuth Client ID Metadata Document, served by G
 
 - Endpoints come from `/.well-known/oauth-protected-resource/mcp` and the authorization server's metadata, not from code.
 - Public native client (`token_endpoint_auth_method: none`), identified by a Client ID Metadata Document at `https://chowdeck.godofshinobi.dev/oauth/client.json`. Chowdeck does not offer dynamic registration. The redirect is the loopback `http://127.0.0.1:53682/callback`.
-- The authorize request includes `resource` (the exact MCP URL), PKCE S256 and a random `state`. The callback checks `state`, and `iss` when present.
+- The authorize request includes `resource` (the exact MCP URL), PKCE S256 and a random `state`. The callback ignores any request without the right `state` (other programs and web pages can reach the port), and requires `iss` to match when the server says it sends one.
+- Sign-in refuses a server whose metadata names a `resource` other than the URL asked for, or an authorization server whose `issuer` is not its own address, and requires https for the sign-in addresses. A saved token is sent only to the URL in its `resource`: with `CHOWDECK_MCP_URL` pointing elsewhere the CLI stops and sends nothing.
+- Token and MCP requests never follow a redirect.
 - Access tokens last an hour and are refreshed a minute before expiry. Refresh tokens rotate (the new one is saved) and the chain ends 30 days after sign-in.
 - Tokens are encrypted in `tokens.json`; only the random 256-bit key is in the system keychain, so token size doesn't matter and a renewal replaces one file. The key goes to the system tool over stdin, never as an argument.
-- Refresh tokens work once, so renewal holds `tokens.lock` and re-reads the session first. A lock whose owner has died is removed.
+- Refresh tokens work once, so renewal holds `tokens.lock` and re-reads the session first. A lock whose owner has died is removed, by one process at a time, which looks again first (`src/lock.ts`).
 - `CHOWDECK_ACCESS_TOKEN` overrides the stored session (used by tests).
+
+## Text from Chowdeck
+
+Vendor and item names and error messages are written by other people. `text()` removes control characters, escape sequences and text-direction overrides from anything shown, and replaces line breaks, so a name cannot hide or restyle the price or fake a line of output. `--json` keeps the data and writes those characters as `\u` escapes. Human output and errors pass through the same filter once more as they are printed.
 
 ## Ordering flow and safety
 
 1. `cart add` validates the item and each `--modifier GROUP_ID:OPTION_ID[:QTY]` against `get_vendor_catalog` and stores the line locally. It refuses sold-out items and choices, missing required choices and too many choices.
 2. `quote` sends the whole cart (`create_cart`, or `update_cart` with removed lines at quantity 0), refuses if Chowdeck's cart holds menu lines the CLI didn't send, then calls `prepare_checkout`. It stores `checkout_id`, `quote.fingerprint`, currency, expiry, the payable total and a hash of the cart, notes and address in `checkout.json`. Nothing is paid.
-3. `order` is a dry run. `order --confirm` checks: a prepared checkout exists; cart, notes and address hash unchanged; not expired; payable total identified; total within `max_spend`. It records `confirming` and logs the attempt before calling `confirm_checkout` with `checkout_id`, `fingerprint` and `confirmed: true`.
+3. `order` is a dry run. `order --confirm` checks: a prepared checkout exists; cart, notes and address hash unchanged; not expired (an expiry that is missing or not a full timestamp with a time zone counts as unreadable and blocks the order); payable total identified; total within `max_spend`. Holding `checkout.lock`, it re-reads the checkout and records `confirming`, so of two commands started together only one goes on. It logs the attempt before calling `confirm_checkout` with `checkout_id`, `fingerprint` and `confirmed: true`.
 4. Only an explicit refusal from Chowdeck (status "failed", 401, 403, 429) counts as a definite failure; a timeout, 5xx or unreadable reply is "unknown". A definite failure marks the checkout `failed` (quote again to retry). No reply marks it `unknown`: the CLI never retries and blocks quotes, orders and any cart, address or payment change until the user checks and runs `cart clear`.
 
 Menu, vendor and address fields come from real replies (see CONTEXT.md). Cart ID, order ID and the quote's amount names haven't been seen yet, so they are looked up across likely names, and `--json` always shows exactly what the server returned. If the payable total isn't found, ordering is refused.

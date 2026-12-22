@@ -51,6 +51,7 @@ export class McpClient {
           Authorization: `Bearer ${bearer}`,
         },
         body: JSON.stringify(body),
+        redirect: "error", // a redirect would carry the request, and what is in it, to another address
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (e) {

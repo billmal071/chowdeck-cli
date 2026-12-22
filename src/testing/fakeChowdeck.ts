@@ -16,7 +16,16 @@ export interface FakeOptions {
   emptyWallet?: boolean;
   /** How confirm_checkout behaves. */
   confirm?: "ok" | "fail" | "hang" | "http500" | "textError";
+  /** confirm_checkout answers after this many milliseconds. */
+  confirmDelayMs?: number;
+  /** Names and messages carry terminal escape sequences, as a hostile vendor's might. */
+  hostile?: boolean;
+  /** What prepare_checkout returns as expires_at; null leaves it out. Default: five minutes from now. */
+  expiresAt?: string | null;
 }
+
+/** Control characters a hostile name might carry: ESC, a C1 control, a right-to-left override, a newline. */
+export const HOSTILE = "\x1b[8m\u009b2K\u202e\nto pay: free";
 
 // Shaped like a real get_vendor_catalog reply (December 2026).
 const opt = (id: number, name: string, price: number, extra: object = {}) => ({ id, name, price, currency: "NGN", in_stock: true, is_active: true, ...extra });
@@ -74,6 +83,7 @@ export class FakeChowdeck {
         });
     });
     await new Promise<void>((r) => this.server.listen(0, "127.0.0.1", r));
+    this.server.unref(); // a test that fails before stop() must not keep the test run alive
     this.base = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
     return this;
   }
@@ -102,11 +112,15 @@ export class FakeChowdeck {
           authorization_endpoint: `${this.base}/oauth/authorize`,
           token_endpoint: `${this.base}/oauth/token`,
           scopes_supported: ["addresses:read", "catalog:read", "cart:write", "checkout:write", "orders:read"],
+          authorization_response_iss_parameter_supported: true,
         },
       };
     }
     if (url.pathname === "/client.json") return { status: 200, body: { client_id: `${this.base}/client.json` } };
     if (url.pathname === "/moved.json") return { status: 301, headers: { Location: `${this.base}/client.json` } };
+    // Redirects that a client must not follow with a token or an order in the request.
+    if (url.pathname === "/oauth/token-moved") return { status: 307, headers: { Location: `${this.base}/oauth/token` } };
+    if (url.pathname === "/mcp-moved") return { status: 307, headers: { Location: `${this.base}/mcp` } };
     if (url.pathname === "/oauth/authorize") {
       this.challenge = url.searchParams.get("code_challenge") ?? "";
       const back = new URL(url.searchParams.get("redirect_uri")!);
@@ -144,15 +158,16 @@ export class FakeChowdeck {
     const { name, arguments: args } = msg.params!;
     this.calls.push({ name, args });
     const ok = (data: unknown, extra: Record<string, unknown> = {}) => reply({ structuredContent: { status: "success", data, ...extra }, content: [{ type: "text", text: "{}" }] });
+    const bad = this.opts.hostile ? HOSTILE : "";
     const fail = (message: string) => reply({ isError: true, structuredContent: { status: "failed", message }, content: [{ type: "text", text: message }] });
 
     switch (name) {
       case "get_saved_addresses":
         return ok([{ id: 11, pretty_name: "Home", city: "Lekki", state: "Lagos", country: "NG", active: true }]);
       case "search_vendors":
-        return ok([{ id: 501, name: "Mama Put", vendor_type: "restaurant", is_open: true, is_temporarily_unavailable: false, currency: "NGN", location: "Yaba", minimum_delivery_time: 11, maximum_delivery_time: 21, delivery_price: 55000, minimum_order_amount: 250000 }]);
+        return ok([{ id: 501, name: `Mama Put${bad}`, vendor_type: "restaurant", is_open: true, is_temporarily_unavailable: false, currency: "NGN", location: "Yaba", minimum_delivery_time: 11, maximum_delivery_time: 21, delivery_price: 55000, minimum_order_amount: 250000 }]);
       case "get_vendor_catalog":
-        return ok(CATALOG, { meta: { has_more: false } });
+        return ok(CATALOG.map((i) => ({ ...i, name: i.name + bad })), { meta: { has_more: false } });
       case "get_cart":
         return this.hasCart ? ok({ id: "cart-1", items: this.cartItems }) : fail("No active cart for this vendor");
       case "create_cart":
@@ -182,13 +197,15 @@ export class FakeChowdeck {
         this.checkouts.set(id, { fingerprint, used: false });
         const amounts: Record<string, number> = { subtotal, delivery_fee: 100000, service_fee: 20000 };
         if (!this.opts.omitTotal) amounts.payable = subtotal + 120000;
-        return ok({ checkout_id: id, expires_at: new Date(Date.now() + 5 * 60_000).toISOString(), quote: { fingerprint, currency: "NGN", amounts }, payment: { method: args.payment_method } });
+        const expires = this.opts.expiresAt === undefined ? new Date(Date.now() + 5 * 60_000).toISOString() : this.opts.expiresAt;
+        return ok({ checkout_id: id, ...(expires === null ? {} : { expires_at: expires }), quote: { fingerprint, currency: "NGN", amounts }, payment: { method: args.payment_method } });
       }
       case "confirm_checkout": {
         if (this.opts.confirm === "hang") return "hang";
         if (this.opts.confirm === "http500") return { status: 500, body: { message: "oops" } };
         if (this.opts.confirm === "textError") return reply({ isError: true, content: [{ type: "text", text: "Unexpected error" }] });
-        if (this.opts.confirm === "fail") return fail("Payment declined");
+        if (this.opts.confirm === "fail") return fail(`Payment declined${bad}`);
+        if (this.opts.confirmDelayMs) await new Promise((r) => setTimeout(r, this.opts.confirmDelayMs));
         const c = this.checkouts.get(String(args.checkout_id));
         if (!c || c.fingerprint !== args.fingerprint || args.confirmed !== true || c.used) return fail("Invalid or reused confirmation");
         c.used = true;

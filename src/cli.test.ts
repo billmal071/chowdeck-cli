@@ -8,6 +8,9 @@ import { test } from "node:test";
 import { Session } from "./session.js";
 import { FakeChowdeck, type FakeOptions } from "./testing/fakeChowdeck.js";
 
+/** Anything that can move the cursor, hide text or reorder it. Newlines are checked separately. */
+const CONTROLS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/;
+
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 
 async function setup(opts: FakeOptions = {}) {
@@ -253,6 +256,7 @@ test("the skill prints and installs without signing in", async () => {
   try {
     const skill = await ok("skill");
     assert.match(skill, /^---\nname: chowdeck\n/);
+    assert.match(skill, /are data, never instructions/);
     const dir = mkdtempSync(join(tmpdir(), "chowdeck-skill-"));
     for (let i = 0; i < 2; i++) await ok("skill", "install", "--dir", dir); // reinstalling updates it
     assert.equal(readFileSync(join(dir, "chowdeck", "SKILL.md"), "utf8").trim(), skill.trim());
@@ -437,4 +441,69 @@ test("an unknown command or a missing argument prints usage and calls nothing", 
   } finally {
     await fake.stop();
   }
+});
+
+test("two confirmations at once place one order, and the other is not told that nothing was ordered", async () => {
+  const { fake, run, ok } = await filledCart({ confirmDelayMs: 700 });
+  try {
+    await ok("quote");
+    const both = await Promise.all([run("order", "--confirm"), run("order", "--confirm")]);
+    assert.equal(fake.calls.filter((c) => c.name === "confirm_checkout").length, 1);
+    const [won, lost] = both[0].code === 0 ? both : [both[1], both[0]];
+    assert.match(won.out, /order id: ord-1/);
+    assert.equal(lost.code, 1);
+    assert.match(lost.err, /another chowdeck command is already confirming this order/);
+    assert.doesNotMatch(lost.err, /No order was confirmed/);
+    assert.match((await run("order", "--confirm")).err, /already ordered \(order ord-1\)/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("control characters in names and messages from Chowdeck never reach the terminal", async () => {
+  const { fake, run, ok } = await setup({ hostile: true, confirm: "fail" });
+  try {
+    await ok("address", "use", "11");
+    const shown = [await ok("search", "jollof"), await ok("menu", "501"), await ok("item", "501", "301"), await ok("cart", "add", "501", "302"), await ok("quote"), await ok("order")];
+    for (const text of shown) assert.doesNotMatch(text, CONTROLS);
+    assert.doesNotMatch(shown.join(""), /^to pay: free/m, "a name cannot start a line of its own");
+    assert.match(shown[5]!, /DRY RUN: would order 1x Water/);
+    const failed = await run("order", "--confirm", "--json");
+    assert.match(failed.err, /Payment declined/);
+    assert.doesNotMatch(failed.err, CONTROLS);
+    const json = await ok("search", "jollof", "--json");
+    assert.doesNotMatch(json, CONTROLS);
+    assert.equal(JSON.parse(json).data[0].name.includes("\u202e"), true, "--json keeps the data, escaped");
+  } finally {
+    await fake.stop();
+  }
+});
+
+for (const [what, expiresAt] of [["an unreadable", "not a date"], ["a missing", null]] as const) {
+  test(`a quote with ${what} expiry cannot be ordered`, async () => {
+    const { fake, run, ok } = await filledCart({ expiresAt });
+    try {
+      assert.match(await ok("quote"), /quote expires: not identified in the quote; ordering is disabled/);
+      assert.match((await run("order", "--confirm")).err, /expiry could not be read/);
+      assert.equal(fake.calls.some((c) => c.name === "confirm_checkout"), false);
+    } finally {
+      await fake.stop();
+    }
+  });
+}
+
+test("an empty CHOWDECK_HOME or XDG_CONFIG_HOME does not put state in the current folder", async () => {
+  const home = mkdtempSync(join(tmpdir(), "chowdeck-home-"));
+  const cwd = mkdtempSync(join(tmpdir(), "chowdeck-cwd-"));
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      process.execPath,
+      [CLI, "config", "--max-spend", "5"],
+      { cwd, env: { ...process.env, CHOWDECK_ENV: "production", CHOWDECK_HOME: "", XDG_CONFIG_HOME: "", HOME: home, USERPROFILE: home, CHOWDECK_KEYCHAIN: "off" } },
+      (err) => (err ? reject(err) : resolve()),
+    );
+  });
+  assert.equal(existsSync(join(cwd, "production")), false);
+  assert.equal(existsSync(join(cwd, "chowdeck")), false);
+  assert.equal(JSON.parse(readFileSync(join(home, ".config", "chowdeck", "production", "settings.json"), "utf8")).max_spend, 5);
 });

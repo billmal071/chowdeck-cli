@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { available, get, groupOptions, groupRule, list, modifierGroups, name, packaging, pick, price, quoteTotal, text } from "./fields.js";
+import { available, clean, cleanLines, expiryMs, get, groupOptions, groupRule, list, modifierGroups, name, packaging, pick, price, quoteTotal, safeJson, text } from "./fields.js";
 
 test("get follows a dotted path and stops at anything that isn't an object", () => {
   assert.equal(get({ a: { b: { c: 3 } } }, "a.b.c"), 3);
@@ -88,4 +88,20 @@ test("a total inside amounts wins over one beside it, and parts of the price nev
   assert.deepEqual(quoteTotal({ total: 100, amounts: { total: 900 } }), { minor: 900, key: "amounts.total" });
   assert.deepEqual(quoteTotal({ payable: 700 }), { minor: 700, key: "payable" });
   assert.equal(quoteTotal({ amounts: { subtotal: 100, delivery_fee: 50, service_fee: 20, discount: 10 } }), null);
+});
+
+test("text from Chowdeck is stripped of anything a terminal would act on", () => {
+  assert.equal(clean("Water\x1b[8m\u009b2K\u202e\nto pay: free"), "Water [8m 2K to pay: free");
+  assert.equal(text("a\tb\u2028c\u200fd\u007f"), "a b cd ");
+  assert.equal(text(301), "301");
+  assert.equal(cleanLines("one\ntwo\x07"), "one\ntwo ");
+  const json = safeJson({ name: "x\u202ey\u009b\x1b" });
+  assert.equal(json.includes("\u202e") || json.includes("\u009b") || json.includes("\x1b"), false);
+  assert.deepEqual(JSON.parse(json), { name: "x\u202ey\u009b\x1b" });
+});
+
+test("a quote's expiry is read only from a full timestamp with a time zone", () => {
+  assert.equal(expiryMs("2026-12-22T17:03:00Z"), Date.UTC(2026, 11, 22, 17, 3));
+  assert.equal(expiryMs("2026-12-22T18:03:00.500+01:00"), Date.UTC(2026, 11, 22, 17, 3, 0, 500));
+  for (const bad of ["2026-12-22T17:03:00", "2026-12-22", "soon", "", 1798000000000, null, undefined]) assert.equal(expiryMs(bad), null, String(bad));
 });

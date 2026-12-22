@@ -2,12 +2,16 @@
 // The OAuth session is kept by session.ts in the same folder.
 import { appendFile, chmod, mkdir, readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { EnvName } from "./env.js";
 import { writePrivate } from "./files.js";
+import { withLock } from "./lock.js";
 import { Session } from "./session.js";
 
-export const root = process.env.CHOWDECK_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "chowdeck");
+// An empty variable counts as unset, and XDG_CONFIG_HOME must be absolute (as its specification
+// says): otherwise the sign-in and the spend limit would be read from the current folder.
+const xdg = process.env.XDG_CONFIG_HOME;
+export const root = process.env.CHOWDECK_HOME || join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".config"), "chowdeck");
 
 export interface Settings {
   address_id: string | number | null;
@@ -97,6 +101,12 @@ export class Store {
   };
   saveCheckout = (c: PendingCheckout) => this.write("checkout.json", c);
   clearCheckout = () => rm(join(this.dir, "checkout.json"), { force: true });
+
+  /** Runs `fn` as the only chowdeck command reading and changing the checkout. Keep it short: no network calls. */
+  async lockCheckout<T>(fn: () => Promise<T>): Promise<T> {
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    return withLock(join(this.dir, "checkout.lock"), "another chowdeck command is still using the checkout", fn);
+  }
 
   /** Append-only log of every order attempt and result. */
   async log(entry: Record<string, unknown>): Promise<void> {
