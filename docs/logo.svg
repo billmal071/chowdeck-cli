@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="chowdeck-cli">
+  <rect width="512" height="512" rx="96" fill="#F7B500"/>
+  <rect y="176" width="512" height="64" fill="#1C1810"/>
+  <rect y="288" width="304" height="64" fill="#1C1810"/>
+  <rect x="352" y="288" width="64" height="64" fill="#1C1810"/>
+</svg>

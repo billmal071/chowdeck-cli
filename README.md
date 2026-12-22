@@ -1,4 +1,9 @@
+<p align="center"><img src="docs/logo.svg" width="96" height="96" alt=""></p>
+
 # chowdeck-cli
+
+[![CI](https://github.com/billmal071/chowdeck-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/billmal071/chowdeck-cli/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-F7B500)](LICENSE)
 
 Let your AI agent order from [Chowdeck](https://chowdeck.com): food, groceries and pharmacy items. It finds a vendor, builds the cart and shows you the price, and nothing is paid for until you say yes.
 
