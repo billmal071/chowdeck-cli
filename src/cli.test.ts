@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { accessSync, appendFileSync, constants, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -841,7 +841,7 @@ test("order shows the payment method that was quoted and refuses if the setting 
     const old = state(home, "checkout.json");
     delete old.payment; // a checkout saved before payment was recorded
     writeFileSync(join(home, "production", "checkout.json"), JSON.stringify(old));
-    assert.match((await run("order", "--confirm")).err, /payment method changed since the quote|was made by an older version/);
+    assert.match((await run("order", "--confirm")).err, /was made by an older version of chowdeck/);
     assert.equal(confirms(fake), 0);
   } finally {
     await fake.stop();
@@ -881,5 +881,101 @@ test("an order's result is logged but never written over a checkout that is no l
     assert.match(readFileSync(join(home, "production", "orders.jsonl"), "utf8"), /"event":"confirmed","environment":"production","checkout_id":"chk-1"/);
   } finally {
     await fake.stop();
+  }
+});
+
+/** Waits until the fake has received the confirmation. */
+async function sent(fake: FakeChowdeck): Promise<void> {
+  for (let n = 0; n < 400 && confirms(fake) === 0; n++) await sleep(10);
+  assert.equal(confirms(fake), 1);
+}
+
+test("an order that was placed is still reported when it can't be logged or recorded on this computer", async () => {
+  const unlogged = await filledCart({ confirmDelayMs: 1000 });
+  try {
+    await unlogged.ok("quote");
+    const ordering = unlogged.run("order", "--confirm");
+    await sent(unlogged.fake);
+    const log = join(unlogged.home, "production", "orders.jsonl");
+    rmSync(log);
+    mkdirSync(log); // the log can no longer be written
+    const r = await ordering;
+    assert.match(r.out, /order id: ord-1/);
+    assert.match(r.err, /warning: could not write the order log/);
+    assert.equal(r.code, 0);
+    assert.equal(state(unlogged.home, "checkout.json").state, "confirmed");
+  } finally {
+    await unlogged.fake.stop();
+  }
+  const unrecorded = await filledCart({ confirmDelayMs: 1000 });
+  try {
+    await unrecorded.ok("quote");
+    const ordering = unrecorded.run("order", "--confirm");
+    await sent(unrecorded.fake);
+    const file = join(unrecorded.home, "production", "checkout.json");
+    rmSync(file);
+    mkdirSync(file); // the checkout can no longer be read or written
+    const r = await ordering;
+    assert.match(r.out, /order id: ord-1/);
+    assert.match(r.err, /warning: could not record the result on this computer/);
+    assert.doesNotMatch(r.err, /error:/);
+    assert.match(readFileSync(join(unrecorded.home, "production", "orders.jsonl"), "utf8"), /"event":"confirmed"/);
+  } finally {
+    await unrecorded.fake.stop();
+  }
+});
+
+test("an unknown outcome still says not to order again when it can't be logged", async () => {
+  const { fake, run, ok, home } = await filledCart({ confirm: "hang" });
+  try {
+    await ok("quote");
+    const ordering = run("order", "--confirm");
+    await sent(fake);
+    const log = join(home, "production", "orders.jsonl");
+    rmSync(log);
+    mkdirSync(log);
+    const r = await ordering;
+    assert.match(r.err, /warning: could not write the order log/);
+    assert.match(r.err, /may or may not have been placed\. Do NOT order again/);
+    assert.equal(state(home, "checkout.json").state, "unknown");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("cart clear is not held up for ever by a confirmation dated in the future", async () => {
+  const { fake, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    const ahead = new Date(Date.now() + 600_000).toISOString(); // the clock was set back since
+    writeFileSync(join(home, "production", "checkout.json"), JSON.stringify({ ...state(home, "checkout.json"), state: "confirming", confirming_pid: process.pid, confirming_at: ahead }));
+    assert.match(await ok("cart", "clear"), /the previous checkout was confirming/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a quote says so when Chowdeck's cart does not list the choices, and refuses choices it can't read", async () => {
+  const bare = await filledCart({ cartReply: (items) => ({ id: "cart-1", items: items.map((i) => ({ item_id: i.item_id, type: i.type, quantity: i.quantity })) }) });
+  try {
+    const r = await bare.run("quote");
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /warning: Chowdeck's cart reply does not list the choices/);
+  } finally {
+    await bare.fake.stop();
+  }
+  const listed = await filledCart();
+  try {
+    assert.doesNotMatch((await listed.run("quote")).err, /warning/);
+  } finally {
+    await listed.fake.stop();
+  }
+  const odd = await filledCart({ cartReply: (items) => ({ id: "cart-1", items: items.map((i) => ({ ...i, modifiers: i.modifiers ? { 9: [92] } : undefined })) }) });
+  try {
+    const r = await odd.run("quote");
+    assert.match(r.err, /choices in a form this CLI can't read\)\. If items were added in the Chowdeck app, remove them there and quote again; otherwise rerun with --json and report it/);
+    assert.equal(odd.fake.calls.some((c) => c.name === "prepare_checkout"), false);
+  } finally {
+    await odd.fake.stop();
   }
 });
