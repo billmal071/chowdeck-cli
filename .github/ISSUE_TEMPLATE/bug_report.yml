@@ -1,0 +1,44 @@
+name: Bug report
+description: Something in the CLI or the agent skill doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Remove personal details first.** `--json` output can include your address and order details.
+        To share a reply's structure without the data, save it and run `node scripts/shape.mjs reply.json`.
+        Never paste anything from `~/.config/chowdeck`. For a security problem, use
+        [Report a vulnerability](https://github.com/billmal071/chowdeck-cli/security/advisories/new) instead of an issue.
+  - type: input
+    id: command
+    attributes:
+      label: Command you ran
+      placeholder: chowdeck quote --json
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: What happened
+      description: The error message or output, with personal details removed.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: input
+    id: system
+    attributes:
+      label: System and Node version
+      placeholder: Ubuntu 24.04, Node 22.19
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Chowdeck environment
+      options: [production, sandbox]
+    validations:
+      required: true

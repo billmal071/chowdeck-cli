@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: [20, 22, 24]
+        include:
+          - os: macos-latest
+            node: 22
+          - os: windows-latest
+            node: 22
+    env:
+      # Tests use a local fake Chowdeck server and must never touch a real keychain.
+      CHOWDECK_KEYCHAIN: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  package:
+    name: Package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: The package holds the CLI and skill, and no tests or saved replies
+        shell: bash
+        run: |
+          npm pack --dry-run --json > pack.json
+          node -e '
+            const files = JSON.parse(require("fs").readFileSync("pack.json", "utf8"))[0].files.map((f) => f.path);
+            const need = ["dist/cli.js", "skills/chowdeck/SKILL.md", "LICENSE", "README.md", "package.json"];
+            const missing = need.filter((f) => !files.includes(f));
+            const extra = files.filter((f) => /\.test\.js$|^dist\/testing\/|^src\/|^docs\//.test(f) || (/\.json$/.test(f) && f !== "package.json"));
+            if (missing.length || extra.length) { console.error({ missing, extra }); process.exit(1); }
+            console.log(files.join("\n"));
+          '
+      - name: The installed command runs
+        shell: bash
+        run: |
+          npm install -g "$(npm pack | tail -1)"
+          chowdeck --help
