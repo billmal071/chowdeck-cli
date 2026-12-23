@@ -1146,6 +1146,13 @@ test("every list of lines in Chowdeck's cart reply is checked, and packaging lin
   } finally {
     await usual.fake.stop();
   }
+  // Packaging named in only one of the lists is still counted.
+  const second = await filledCart({ cartReply: (items) => ({ id: "cart-1", items, cart: { items: [...items, { item_id: 44899, type: "container", quantity: 1 }] } }) });
+  try {
+    assert.equal(JSON.parse(await second.ok("quote", "--json")).packaging_lines, 1);
+  } finally {
+    await second.fake.stop();
+  }
 });
 
 test("a result is never written over another command's confirmation of the same checkout", async () => {
@@ -1182,9 +1189,9 @@ test("a result is never written over another command's confirmation of the same 
 test("a quote that expires while the command signs in is not sent, and is a definite failure", async () => {
   const { fake, runWith, ok, home } = await filledCart();
   try {
-    fake.opts.expiresAt = new Date(Date.now() + 21_000).toISOString(); // 6 s before it counts as expired
+    fake.opts.expiresAt = new Date(Date.now() + 23_000).toISOString(); // 8 s before it counts as expired
     await ok("quote");
-    fake.opts.initDelayMs = 7000;
+    fake.opts.initDelayMs = 9000;
     const r = await runWith({ CHOWDECK_TIMEOUT_MS: "20000" }, "order", "--confirm");
     assert.match(readFileSync(join(home, "production", "orders.jsonl"), "utf8"), /confirm_attempt/, "it was still valid when the command started");
     assert.match(r.err, /the quote has expired; run `chowdeck quote` again\. No order was confirmed/);
