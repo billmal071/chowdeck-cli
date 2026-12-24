@@ -191,7 +191,7 @@ test("one key seals every save, and a file sealed with another key is refused, n
   const other = memoryKeychain();
   await new Session(dir(), other).save(TOKENS);
   k.value = other.value;
-  await assert.rejects(new Session(d, k).load(), (e: Error) => !/secret-/.test(e.message));
+  await assert.rejects(new Session(d, k).load(), (e: Error) => /can't unlock the saved sign-in/.test(e.message) && !/secret-/.test(e.message));
 });
 
 test("with nothing saved there is nothing to load, describe or clear", async () => {

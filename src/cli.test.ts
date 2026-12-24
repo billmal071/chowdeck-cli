@@ -1449,13 +1449,15 @@ test("cart add accepts only a whole quantity from 1 to 50, and the cart shows wh
     assert.match((await run("cart", "add", "501")).err, /usage: chowdeck cart add VENDOR_ID ITEM_ID/);
     const added = await ok("cart", "add", "501", "302", "50");
     assert.match(added, /added 50x Water\nvendor: 501\n  1\. 50x Water/);
-    assert.match((await run("cart", "add", "501", "302", "1")).err, /50/, "50 already in the cart is the most");
-    assert.match((await run("cart", "add", "777", "302")).err, /another vendor|not in vendor 777/);
+    assert.match((await run("cart", "add", "501", "302", "1")).err, /at most 50 of one item/, "50 already in the cart is the most");
+    assert.match((await run("cart", "add", "777", "302")).err, /another vendor/);
     for (const line of ["0", "2", "x", "1.5"]) assert.match((await run("cart", "remove", line)).err, /usage: chowdeck cart remove LINE/, line);
     assert.match((await run("cart", "remove")).err, /usage: chowdeck cart remove LINE/);
     assert.match(await ok("cart", "remove", "1"), /the cart is empty/);
     assert.match((await run("cart", "sell")).err, /usage: chowdeck cart add \| show \| remove LINE \| clear \| note/);
-    assert.match((await run("quote")).err, /no delivery address|the cart is empty/);
+    assert.match((await run("quote")).err, /no delivery address/);
+    await ok("address", "use", "11");
+    assert.match((await run("quote")).err, /the cart is empty/);
   } finally {
     await fake.stop();
   }
@@ -1515,14 +1517,16 @@ test("status shows a delivery PIN when there is one, and says so when the status
 });
 
 test("pay options asks about the quoted total, else the cart's estimate, else the amount given", async () => {
-  const { fake, run, ok } = await setup({ paymentOptions: [{ type: "wallet", pretty_name: "Chowdeck wallet" }, { method: "card", id: "pm_9", masked_label: "Visa ending 4242" }] });
+  const { fake, run, ok, home } = await setup({ paymentOptions: [{ type: "wallet", pretty_name: "Chowdeck wallet" }, { method: "card", id: "pm_9", masked_label: "Visa ending 4242" }] });
   try {
     const amount = () => fake.calls.filter((c) => c.name === "get_payment_options").at(-1)!.args.amount;
     assert.match((await run("pay", "options")).err, /add something to the cart first, or pass --amount/);
     const listed = await ok("pay", "options", "--amount", "2500");
     assert.equal(amount(), 250000);
     assert.match(listed, /wallet    Chowdeck wallet\n  card  pm_9  Visa ending 4242\nchoose with:/);
-    for (const bad of ["", "abc", "-5"]) assert.match((await run("pay", "options", "--amount", bad)).err, /--amount|usage/, bad);
+    for (const bad of ["", "abc", "1,000"]) assert.match((await run("pay", "options", "--amount", bad)).err, /--amount must be a non-negative amount/, bad);
+    assert.equal((await run("pay", "options", "--amount", "-5")).code, 1);
+    assert.equal(fake.calls.filter((c) => c.name === "get_payment_options").length, 1, "none of those was sent");
 
     await ok("address", "use", "11");
     await ok("cart", "add", "501", "302", "2");
@@ -1530,7 +1534,8 @@ test("pay options asks about the quoted total, else the cart's estimate, else th
     assert.equal(amount(), 100000, "two waters, before fees");
     await ok("quote");
     await ok("pay", "options");
-    assert.notEqual(amount(), 100000, "the quoted total, with fees");
+    assert.equal(amount(), state(home, "checkout.json").total_minor, "the quoted total");
+    assert.ok((amount() as number) > 100000, "which includes the fees");
     assert.match((await run("pay", "sell")).err, /usage: chowdeck pay options/);
   } finally {
     await fake.stop();
@@ -1595,9 +1600,12 @@ test("whoami --json and history show what is recorded, without the tokens", asyn
     const log = join(home, "production", "orders.jsonl");
     appendFileSync(log, "not json\n[1]\n");
     assert.match(await ok("history"), /\(2 damaged lines in the log could not be read\)/);
-    const who = JSON.parse(await ok("whoami", "--json"));
-    assert.equal(who.environment, "production");
-    assert.doesNotMatch(JSON.stringify(who), /at1/);
+    const now = Date.now();
+    await new Session(join(home, "production"), null).save({ access_token: "ACCESS-SECRET", refresh_token: "REFRESH-SECRET", expires_at: now + 3_600_000, issued_at: now, scope: "cart:write" });
+    const who = await ok("whoami", "--json");
+    assert.equal(JSON.parse(who).signed_in, true);
+    assert.equal(JSON.parse(who).environment, "production");
+    assert.doesNotMatch(who + (await ok("whoami")), /ACCESS-SECRET|REFRESH-SECRET/);
   } finally {
     await fake.stop();
   }

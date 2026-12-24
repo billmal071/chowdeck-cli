@@ -133,6 +133,7 @@ test("a line is refused when a required choice is missing, a group is over its l
   const pair = { ...bowl, modifiers: [group(9, "Protein", 2, 3, bowl.modifiers[0]!.items)] };
   assert.throws(() => checkLine(pair, 1, pick("9:91"), "cmd"), /needs 2 choices for "Protein"/);
   assert.equal(checkLine(pair, 1, pick("9:91", "9:92"), "cmd"), 550000);
+  assert.equal(checkLine(pair, 1, pick("9:91:2"), "cmd"), 600000, "two of one choice meet a need for two");
   const many = { ...bowl, modifiers: [group(9, "Protein", 1, 1, Array.from({ length: 15 }, (_, n) => option(100 + n, `Option ${n}`, 0)))] };
   assert.throws(() => checkLine(many, 1, [], "cmd"), /Option 11 \(9:111\), and more\. See/);
   assert.throws(() => checkLine({ ...many, modifiers: [group(9, "Protein", 1, 1, [])] }, 1, [], "cmd"), /needs a choice for "Protein": \. See/, "a group with nothing left still blocks the line");
@@ -151,7 +152,7 @@ test("sold-out items and per-order limits are refused, counting what the cart al
 
 test("at most 30 choices on a line, each with a whole quantity", () => {
   assert.throws(() => parseModifier("9:91:51"), /1 to 50/);
-  assert.throws(() => parseModifier("9:91:1.5"), /GROUP_ID:OPTION_ID|1 to 50/);
+  assert.throws(() => parseModifier("9:91:1.5"), /1 to 50/);
   assert.throws(() => parseModifier("9"), /GROUP_ID:OPTION_ID/);
   assert.throws(() => parseModifier("9:91:1:1"), /GROUP_ID:OPTION_ID/);
   const thirty = Array.from({ length: 30 }, (_, n) => parseModifier(`9:${n + 1}`));
