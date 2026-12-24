@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import type { Env } from "./env.js";
 import { McpClient, ChowdeckError } from "./mcp.js";
-import { accessToken, authorizeUrl, browserCommand, checkClientDocument, discover, login, pkcePair, refreshTokens, type Tokens } from "./oauth.js";
+import { accessToken, authorizeUrl, browserCommand, checkClientDocument, discover, login, pkcePair, refreshTokens, sameUrl, secureUrl, type Tokens } from "./oauth.js";
 import { FakeChowdeck } from "./testing/fakeChowdeck.js";
 
 process.env.CHOWDECK_KEYCHAIN = "off"; // never touch the real keychain
@@ -192,4 +192,31 @@ test("text from the sign-in response is escaped on the page shown in the browser
   );
   assert.match(await shown, /Sign-in failed/);
   assert.doesNotMatch(await shown, /<script>/);
+});
+
+test("two addresses are the same only when they name the same place", () => {
+  assert.equal(sameUrl("https://api.chowdeck.com/mcp", "https://API.chowdeck.com:443/mcp"), true);
+  assert.equal(sameUrl("https://api.chowdeck.com", "https://api.chowdeck.com/"), true);
+  for (const other of ["https://api.chowdeck.com/mcp/", "https://api.chowdeck.com/mcp?x=1", "http://api.chowdeck.com/mcp", "https://api.chowdeck.com.example.com/mcp", "https://api.chowdeck.com@example.com/mcp", "", "not a url"]) {
+    assert.equal(sameUrl("https://api.chowdeck.com/mcp", other), false, other);
+  }
+  assert.equal(sameUrl("not a url", "not a url"), false, "an address that can't be read matches nothing");
+});
+
+test("an address is secure over https, or over http to this computer only", () => {
+  for (const good of ["https://api.chowdeck.com/oauth/token", "http://127.0.0.1:4000/token", "http://localhost/token"]) assert.equal(secureUrl(good), true, good);
+  for (const bad of ["http://api.chowdeck.com/token", "http://127.0.0.1.example.com/token", "http://localhost.example.com/", "ftp://127.0.0.1/", "javascript:alert(1)", "file:///etc/passwd", "", "token"]) {
+    assert.equal(secureUrl(bad), false, bad);
+  }
+});
+
+test("when Chowdeck no longer accepts the saved sign-in, the user is told to sign in again", async () => {
+  const store = new Store("sandbox");
+  const t = (await store.session.load<Tokens>())!;
+  try {
+    await store.session.save({ ...t, refresh_token: "revoked", expires_at: Date.now() - 1000 });
+    await assert.rejects(accessToken(store, `${fake.base}/mcp`), /the sign-in has ended; run `chowdeck login` again/);
+  } finally {
+    await store.session.save(t);
+  }
 });
