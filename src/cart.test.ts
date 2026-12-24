@@ -181,8 +181,8 @@ test("a cart holds at most 100 lines, and adding to a line it already has is sti
   assert.equal(addLine(c, 501, { item_id: 7, quantity: 2 }).items[6]!.quantity, 3);
 });
 
-// These three are also reached through the CLI's own tests, which run it as a separate program;
-// they are repeated here so that the count of what is tested does not depend on those.
+// These two (and one in fields.test.ts) are also reached through the CLI's own tests, which run it
+// as a separate program; they are repeated here so that the count of what is tested does not depend on those.
 test("one line holds at most 50 of an item, however it is added up", () => {
   const c = addLine(empty(), 501, { item_id: 1, quantity: 30 });
   assert.equal(addLine(c, 501, { item_id: 1, quantity: 20 }).items[0]!.quantity, 50);
