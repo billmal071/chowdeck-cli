@@ -180,3 +180,24 @@ test("a cart holds at most 100 lines, and adding to a line it already has is sti
   assert.throws(() => addLine(c, 501, { item_id: 101, quantity: 1 }), /at most 100 lines in a cart/);
   assert.equal(addLine(c, 501, { item_id: 7, quantity: 2 }).items[6]!.quantity, 3);
 });
+
+// These three are also reached through the CLI's own tests, which run it as a separate program;
+// they are repeated here so that the count of what is tested does not depend on those.
+test("one line holds at most 50 of an item, however it is added up", () => {
+  const c = addLine(empty(), 501, { item_id: 1, quantity: 30 });
+  assert.equal(addLine(c, 501, { item_id: 1, quantity: 20 }).items[0]!.quantity, 50);
+  assert.throws(() => addLine(c, 501, { item_id: 1, quantity: 21 }), /at most 50 of one item/);
+});
+
+test("a line with no pack is compared as such when other lines name packs", () => {
+  const cart: Cart = { vendor_id: 501, items: [{ item_id: 301, quantity: 1, pack_reference: "A" }, { item_id: 302, quantity: 2 }], synced: [] };
+  const packed = { item_id: 301, type: "menu", quantity: 1, pack_reference: "A" };
+  assert.equal(cartMismatch(cart, [packed, { item_id: 302, type: "menu", quantity: 2 }]), null);
+  assert.equal(cartMismatch(cart, [packed, { item_id: 302, type: "menu", quantity: 2, pack_reference: null }]), null);
+  assert.match(cartMismatch(cart, [packed, { item_id: 302, type: "menu", quantity: 2, pack_reference: "A" }])!, /item 302 in pack \(none\): 2 here, 0 on Chowdeck|item 302 in pack A: 0 here, 2 on Chowdeck/);
+  // With choices listed too, the pack and the choices are one key.
+  const chosen: Cart = { vendor_id: 501, items: [{ item_id: 301, quantity: 1, pack_reference: "A", modifiers: [parseModifier("9:91")] }, { item_id: 302, quantity: 1 }], synced: [] };
+  const withChoice = { ...packed, modifiers: [{ id: 91, menu_group_id: 9, quantity: 1 }] };
+  assert.equal(cartMismatch(chosen, [withChoice, { item_id: 302, type: "menu", quantity: 1, modifiers: [] }]), null);
+  assert.match(cartMismatch(chosen, [{ ...withChoice, modifiers: [{ id: 92, menu_group_id: 9, quantity: 1 }] }, { item_id: 302, type: "menu", quantity: 1, modifiers: [] }])!, /item 301 in pack A \[9:9[12]x1\]/);
+});
