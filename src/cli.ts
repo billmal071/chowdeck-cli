@@ -864,8 +864,9 @@ async function main(argv: string[]): Promise<void> {
 }
 
 main(process.argv.slice(2)).catch((e: unknown) => {
-  // String(e) is "Error: the message" for an Error, and still says something for anything else.
-  console.error("error:", cleanLines(String(e).replace(/^\w*Error: /, "")));
+  // String(e) is "Error: the message" for an Error ("TypeError [ERR_CODE]: the message" for one of
+  // Node's own), and still says something for anything else that is thrown.
+  console.error("error:", cleanLines(String(e).replace(/^\w*Error(?: \[\w+\])?: /, "")));
   if (process.argv.includes("--json") && e instanceof ChowdeckError && e.payload !== undefined) {
     console.error(safeJson(e.payload)); // what Chowdeck actually returned
   }

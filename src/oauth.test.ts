@@ -18,7 +18,17 @@ const fake = new FakeChowdeck();
 before(() => fake.start());
 after(() => fake.stop());
 
-const env = (): Env => ({ name: "sandbox", mcpUrl: `${fake.base}/mcp`, clientId: `${fake.base}/client.json`, redirectPort: 53999 });
+/** A port that is free now: a fixed one may be in use on the machine running the tests. */
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise((r) => probe.close(r));
+  return port;
+}
+const [PORT, CALLBACK] = [await freePort(), await freePort()];
+
+const env = (): Env => ({ name: "sandbox", mcpUrl: `${fake.base}/mcp`, clientId: `${fake.base}/client.json`, redirectPort: PORT });
 
 test("PKCE challenge is the S256 hash of the verifier", () => {
   const { verifier, challenge } = pkcePair();
@@ -132,7 +142,7 @@ test("a redirect is never followed with a token or a request in hand", async () 
   assert.equal(fake.calls.length, calls, "the request did not reach the server it was redirected to");
 });
 
-const callbackEnv = (): Env => ({ ...env(), name: "production", redirectPort: 53998 });
+const callbackEnv = (): Env => ({ ...env(), name: "production", redirectPort: CALLBACK });
 const rawGet = (port: number, path: string) =>
   new Promise<void>((resolve) => {
     // fetch() would normalise the path, so write the request line by hand.
@@ -149,12 +159,12 @@ test("stray requests to the callback port neither crash nor end the sign-in", as
   const tokens = await login(callbackEnv(), store, {
     open: (u) =>
       void (async () => {
-        await rawGet(53998, "//");
-        const stray = await fetch("http://127.0.0.1:53998/callback?error=access_denied");
+        await rawGet(CALLBACK, "//");
+        const stray = await fetch(`http://127.0.0.1:${CALLBACK}/callback?error=access_denied`);
         assert.equal(stray.status, 400);
         assert.match(await stray.text(), /not the answer to the sign-in/);
-        await fetch("http://127.0.0.1:53998/callback?code=stolen&state=wrong").catch(() => {});
-        await fetch("http://127.0.0.1:53998/favicon.ico").catch(() => {});
+        await fetch(`http://127.0.0.1:${CALLBACK}/callback?code=stolen&state=wrong`).catch(() => {});
+        await fetch(`http://127.0.0.1:${CALLBACK}/favicon.ico`).catch(() => {});
         await fetch(u, { redirect: "follow" });
       })(),
     timeoutMs: 10_000,
@@ -166,7 +176,7 @@ test("a sign-in response without the issuer is refused when the server says it s
   const store = new Store("production");
   await assert.rejects(
     login(callbackEnv(), store, {
-      open: (u) => void fetch(`http://127.0.0.1:53998/callback?code=code1&state=${new URL(u).searchParams.get("state")}`).catch(() => {}),
+      open: (u) => void fetch(`http://127.0.0.1:${CALLBACK}/callback?code=code1&state=${new URL(u).searchParams.get("state")}`).catch(() => {}),
       timeoutMs: 10_000,
     }),
     /unexpected server/,
@@ -185,7 +195,7 @@ test("text from the sign-in response is escaped on the page shown in the browser
   await assert.rejects(
     login(callbackEnv(), store, {
       open: (u) =>
-        void (shown = fetch(`http://127.0.0.1:53998/callback?iss=${encodeURIComponent(fake.base)}&error=denied&error_description=${encodeURIComponent("<script>x</script>")}&state=${new URL(u).searchParams.get("state")}`).then((r) => r.text())),
+        void (shown = fetch(`http://127.0.0.1:${CALLBACK}/callback?iss=${encodeURIComponent(fake.base)}&error=denied&error_description=${encodeURIComponent("<script>x</script>")}&state=${new URL(u).searchParams.get("state")}`).then((r) => r.text())),
       timeoutMs: 10_000,
     }),
     /Chowdeck returned denied/,
@@ -299,7 +309,7 @@ test("a client document that is missing or names another client is reported", as
 test("a refusal or an empty answer from the sign-in page ends the sign-in with the reason", async () => {
   const answer = (query: string) => (u: string) => {
     const state = new URL(u).searchParams.get("state");
-    void fetch(`http://127.0.0.1:53998/callback?state=${state}&iss=${encodeURIComponent(fake.base)}&${query}`).catch(() => {});
+    void fetch(`http://127.0.0.1:${CALLBACK}/callback?state=${state}&iss=${encodeURIComponent(fake.base)}&${query}`).catch(() => {});
   };
   const store = new Store("production");
   await assert.rejects(login(callbackEnv(), store, { open: answer("error=access_denied&error_description=The+user+said+no"), timeoutMs: 10_000 }), /Chowdeck returned access_denied: The user said no\./);
@@ -309,11 +319,12 @@ test("a refusal or an empty answer from the sign-in page ends the sign-in with t
 });
 
 test("the browser is started with the address as its one argument, and a missing opener is not an error", () => {
-  const started: { cmd: string; args: readonly string[]; detached?: boolean }[] = [];
+  const started: { cmd: string; args: readonly string[]; options: object }[] = [];
   const handlers: Record<string, () => void> = {};
   const child = { on: (event: string, fn: () => void) => ((handlers[event] = fn), child), unref: () => {} };
-  openBrowser("https://example.com/a?b=c&d=$(e)", ((cmd: string, args: readonly string[], o: { detached?: boolean }) => (started.push({ cmd, args, detached: o.detached }), child)) as never);
-  assert.deepEqual(started, [{ cmd: browserCommand(), args: ["https://example.com/a?b=c&d=$(e)"], detached: true }], "never through a shell");
+  openBrowser("https://example.com/a?b=c&d=$(e)", ((cmd: string, args: readonly string[], options: object) => (started.push({ cmd, args, options }), child)) as never);
+  // Exactly these options: no `shell`, so the address is never read by one.
+  assert.deepEqual(started, [{ cmd: browserCommand(), args: ["https://example.com/a?b=c&d=$(e)"], options: { stdio: "ignore", detached: true } }]);
   handlers.error!(); // an opener that can't be started is ignored: the address is printed as well
   assert.equal(browserCommand("linux", "/opt/my browser"), "/opt/my browser");
   assert.equal(browserCommand("win32", "firefox"), "firefox");
@@ -356,10 +367,10 @@ test("a web page where a token or the client document should be is refused, not 
 
 test("sign-in says so when its callback port is already in use", async () => {
   const taken = createServer(() => {});
-  await new Promise<void>((r) => taken.listen(53998, "127.0.0.1", r));
+  await new Promise<void>((r) => taken.listen(CALLBACK, "127.0.0.1", r));
   try {
     let opened = false;
-    await assert.rejects(login(callbackEnv(), new Store("production"), { open: () => void (opened = true), timeoutMs: 10_000 }), /could not listen on http:\/\/127\.0\.0\.1:53998\/callback: .*EADDRINUSE/);
+    await assert.rejects(login(callbackEnv(), new Store("production"), { open: () => void (opened = true), timeoutMs: 10_000 }), new RegExp(`could not listen on http://127\\.0\\.0\\.1:${CALLBACK}/callback: .*EADDRINUSE`));
     assert.equal(opened, false, "no browser is opened for a sign-in that can't be answered");
   } finally {
     await new Promise((r) => taken.close(r));
