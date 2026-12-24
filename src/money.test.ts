@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { formatMoney, minorFactor, toMinor } from "./money.js";
+import { formatMoney, knownCurrency, minorFactor, toMinor } from "./money.js";
 
 test("naira and cedis have 100 minor units; CFA francs have none", () => {
   assert.equal(minorFactor("NGN"), 100);
@@ -29,4 +29,9 @@ test("money shows a symbol when there is one and decimals only when needed", () 
   assert.equal(formatMoney(250000, "ghs"), "GH₵2,500");
   assert.equal(formatMoney(1234567, "XAF"), "XAF 1,234,567");
   assert.equal(formatMoney(12345, "usd"), "USD 123.45");
+});
+
+test("only currencies whose minor units are known count as known, in either case", () => {
+  for (const known of ["NGN", "ngn", "GHS", "XAF", "XOF"]) assert.equal(knownCurrency(known), true, known);
+  for (const unknown of ["USD", "", "NG", "NGNX"]) assert.equal(knownCurrency(unknown), false, unknown);
 });
