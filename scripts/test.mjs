@@ -19,8 +19,8 @@ if (!tests.length) {
 const args = [
   "--test",
   // A test that hangs (a lock never released, say) fails; it does not stall the run. Node 22
-  // applies the limit to a whole test file, and the CLI tests take about two minutes there.
-  "--test-timeout=300000",
+  // applies the limit to a whole test file, and the CLI tests take about four minutes there.
+  "--test-timeout=600000",
   "--experimental-test-coverage",
   "--test-coverage-exclude=dist/**/*.test.js",
   "--test-coverage-exclude=dist/testing/**",

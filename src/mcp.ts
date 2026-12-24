@@ -15,10 +15,18 @@ export class ChowdeckError extends Error {
      * after a timeout, a 5xx or an unreadable reply, the action may still have happened.
      */
     readonly uncertain = false,
+    /**
+     * True when no answer came (a timeout, a 5xx, the network down), so the same request may
+     * work later. Unlike `uncertain`, this is also true when the request was never sent.
+     */
+    readonly transient = uncertain,
   ) {
     super(message);
   }
 }
+
+/** True for a failure worth trying again later: no answer came, as opposed to a refusal. */
+export const isTransient = (e: unknown): boolean => e instanceof TypeError || (e instanceof ChowdeckError && e.transient); // fetch throws TypeError when the network is down
 
 export interface ToolInfo {
   name: string;
@@ -114,7 +122,7 @@ export class McpClient {
     } catch (e) {
       // No tool call was sent, so nothing about one is uncertain.
       this.ready = undefined;
-      throw new ChowdeckError((e as Error).message, tool);
+      throw new ChowdeckError((e as Error).message, tool, undefined, false, isTransient(e));
     }
   }
 
