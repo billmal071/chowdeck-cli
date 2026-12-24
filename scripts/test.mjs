@@ -24,7 +24,9 @@ const args = [
   "--experimental-test-coverage",
   "--test-coverage-exclude=dist/**/*.test.js",
   "--test-coverage-exclude=dist/testing/**",
-  "--test-coverage-exclude=**/chowdeck-browser-*/**", // a stand-in browser that one test writes to a temp folder
+  // Stand-ins for a browser, a scheduler and a notifier, which tests write to temp folders.
+  "--test-coverage-exclude=**/chowdeck-browser-*/**",
+  "--test-coverage-exclude=**/chowdeck-standin-*/**",
   ...Object.entries(FLOORS).map(([what, floor]) => `--test-coverage-${what}=${floor}`),
   ...tests,
 ];

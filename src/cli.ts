@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // chowdeck: order food on Chowdeck from the terminal, through Chowdeck's MCP server.
 // Every command prints JSON with --json. Nothing is paid for without `order --confirm`.
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { addLine, cartHash, cartMismatch, checkLine, estimate, MAX_QTY, parseModifier, quantityOf, updateItems, wireItems } from "./cart.js";
 import { resolveEnv } from "./env.js";
@@ -8,8 +11,12 @@ import { available, clean, cleanLines, expiryMs, get, groupOptions, groupRule, i
 import { ChowdeckError, isTransient, McpClient } from "./mcp.js";
 import { formatMoney, knownCurrency, toMinor } from "./money.js";
 import { accessToken, login, type Tokens } from "./oauth.js";
+import { dayNames, dueNow, localDay, needNotifier, needScheduler, orderedOn, parseDays, parseTime } from "./remind.js";
 import { installSkill, skillText } from "./skill.js";
 import { Store, type Cart, type PendingCheckout, type Settings } from "./store.js";
+
+/** What a reminder says. Fixed words: nothing from Chowdeck or the order log is put in a notification. */
+const REMINDER = { title: "Time to eat", body: 'You have not ordered today. Find something with: chowdeck search "jollof"' };
 
 /** How `track` watches when not told otherwise: seconds between looks, and minutes in all. */
 const TRACK = { every: 30, minutes: 90 };
@@ -44,6 +51,10 @@ Cart and checkout
   chowdeck track ORDER_ID [--interval SECONDS] [--for MINUTES]   watch an order (default: look every ${TRACK.every} s, for ${TRACK.minutes} min)
   chowdeck cancel ORDER_ID                         explains where to cancel: Chowdeck offers apps no way to do it
 
+Reminders (a notification on this computer; nothing is ever ordered for you)
+  chowdeck remind set TIME [--days daily|weekdays|weekends|mon-fri|mon,wed,fri]   remind at TIME (24-hour, as in 13:00) unless you ordered that day
+  chowdeck remind [list] | off [TIME] | test       show them, remove one or all, or show a notification now
+
 Vouchers
   chowdeck vouchers [list] | balances | claim CODE [--answer TEXT]
 
@@ -56,7 +67,7 @@ Amounts given on the command line (--max-spend, --tip, --amount) are in major un
 // What each command takes. An option or argument given to a command that does not use it is
 // refused: `order --confirm --max-spend 1` must never place an order with the limit ignored.
 const ANYWHERE = ["json", "sandbox", "help"];
-const GROUPS = ["skill", "address", "cart", "pay", "vouchers"];
+const GROUPS = ["skill", "address", "cart", "pay", "vouchers", "remind"];
 const TAKES: Record<string, { opts?: string[]; args: number }> = {
   login: { opts: ["no-browser"], args: 0 },
   logout: { args: 0 },
@@ -88,6 +99,12 @@ const TAKES: Record<string, { opts?: string[]; args: number }> = {
   timeline: { args: 1 },
   track: { opts: ["interval", "for"], args: 1 },
   cancel: { args: 1 },
+  remind: { args: 0 },
+  "remind list": { args: 0 },
+  "remind set": { opts: ["days"], args: 1 },
+  "remind off": { args: 1 },
+  "remind test": { args: 0 },
+  "remind tick": { args: 0 },
   vouchers: { args: 0 },
   "vouchers list": { args: 0 },
   "vouchers balances": { args: 0 },
@@ -148,6 +165,7 @@ async function main(argv: string[]): Promise<void> {
       project: { type: "boolean" },
       dir: { type: "string" },
       interval: { type: "string" },
+      days: { type: "string" },
       for: { type: "string" },
     },
   });
@@ -426,6 +444,9 @@ async function main(argv: string[]): Promise<void> {
       return out(entries, lines.length ? lines.join("\n") : "no orders yet");
     }
 
+    case "remind":
+      return remindCommand();
+
     case "vouchers": {
       const sub = pos[0] ?? "list";
       if (sub === "list") {
@@ -580,6 +601,65 @@ async function main(argv: string[]): Promise<void> {
       return out(p, `saved address ${summary}${id !== undefined ? ` (${text(id)}), now the delivery address` : ""}`);
     }
     throw new Error("usage: chowdeck address list | use ID | search QUERY | add PLACE_ID --name LABEL");
+  }
+
+  async function remindCommand(): Promise<void> {
+    // A reminder is to eat, and leads to a real order.
+    if (env.name !== "production") throw new Error("reminders are for real orders; run `chowdeck remind` without --sandbox");
+    const usageLine = "usage: chowdeck remind set TIME [--days DAYS] | list | off [TIME] | test";
+    const scheduler = () => needScheduler(process.platform, homedir(), process.env);
+    const sub = pos[0] ?? "list";
+    switch (sub) {
+      case "list": {
+        const r = await store.reminders();
+        const lines = r.reminders.map((x) => `  ${x.time}  ${dayNames(x.days)}`);
+        return out(r.reminders, lines.length ? lines.join("\n") : "no reminders; add one with `chowdeck remind set 13:00 --days weekdays`");
+      }
+      case "set": {
+        if (!pos[1]) throw new Error(usageLine);
+        const reminder = { time: parseTime(pos[1]), days: parseDays(v.days) };
+        needNotifier(); // say now, not at lunchtime, if this system has no way to notify
+        // The check that the system will run: this very program, by its full path, every five minutes.
+        await scheduler().install([realpathSync(process.execPath), fileURLToPath(import.meta.url), "remind", "tick"]);
+        await store.lockCheckout(async () => {
+          const r = await store.reminders();
+          const { [reminder.time]: _, ...fired } = r.fired; // a reminder that was changed may be shown again today
+          await store.saveReminders({ reminders: [...r.reminders.filter((x) => x.time !== reminder.time), reminder].sort((a, b) => a.time.localeCompare(b.time)), fired });
+        });
+        return out(reminder, `reminding at ${reminder.time} (${dayNames(reminder.days)}), unless you have ordered that day. It only shows a notification, and only while this computer is on.\nSee one now with \`chowdeck remind test\`.`);
+      }
+      case "off": {
+        const time = pos[1] === undefined ? undefined : parseTime(pos[1]);
+        const left = await store.lockCheckout(async () => {
+          const r = await store.reminders();
+          const reminders = r.reminders.filter((x) => time !== undefined && x.time !== time);
+          await store.saveReminders({ reminders, fired: r.fired });
+          return reminders;
+        });
+        if (!left.length) await scheduler().remove();
+        return out(left, left.length ? `removed; still reminding at ${left.map((x) => x.time).join(", ")}` : "reminders are off");
+      }
+      case "test":
+        await needNotifier().notify(REMINDER.title, "This is a test: chowdeck reminders work on this computer.");
+        return out({ notified: true }, "a notification was shown");
+      case "tick": {
+        // Run by the system every five minutes. It reads this computer's own files and calls nobody.
+        const now = new Date();
+        const r = await store.reminders();
+        const due = dueNow(r, now);
+        if (!due) return out({ due: null }, "no reminder is due");
+        const ordered = orderedOn(await store.history(), now);
+        if (!ordered) await needNotifier().notify(REMINDER.title, REMINDER.body);
+        // Marked only once the notification was shown, so that one that failed is tried at the next check.
+        await store.lockCheckout(async () => {
+          const fresh = await store.reminders();
+          await store.saveReminders({ ...fresh, fired: { ...fresh.fired, [due.time]: localDay(now) } });
+        });
+        return out({ due: due.time, notified: !ordered }, ordered ? `${due.time}: you have ordered today, so no reminder` : `${due.time}: reminded`);
+      }
+      default:
+        throw new Error(usageLine);
+    }
   }
 
   async function cartCommand(): Promise<void> {
