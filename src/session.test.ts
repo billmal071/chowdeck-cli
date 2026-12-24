@@ -167,3 +167,40 @@ test("a waiter that saw a crashed owner's lock cannot remove the lock of whoever
   await Promise.all([a, b]);
   assert.equal(most, 1);
 });
+
+test("a keychain that does not keep the key is not trusted: the sign-in is saved plainly and the reason is given", async () => {
+  const d = dir();
+  const forgetful: Keychain = { label: "forgetful keychain", get: async () => null, set: async () => {}, remove: async () => {} };
+  const s = new Session(d, forgetful);
+  assert.equal(await s.save(TOKENS), "forgetful keychain did not keep the key");
+  assert.deepEqual(JSON.parse(readFileSync(join(d, "tokens.json"), "utf8")), TOKENS, "saved, so the sign-in is not lost");
+  assert.equal(await s.describe(), "plain file readable only by your user account");
+  assert.deepEqual(await new Session(d, forgetful).load(), TOKENS);
+});
+
+test("one key seals every save, and a file sealed with another key is refused, not guessed at", async () => {
+  const d = dir();
+  const k = memoryKeychain();
+  const s = new Session(d, k);
+  await s.save(TOKENS);
+  const key = k.value;
+  const first = readFileSync(join(d, "tokens.json"), "utf8");
+  await s.save(TOKENS);
+  assert.equal(k.value, key, "the key is made once");
+  assert.notEqual(readFileSync(join(d, "tokens.json"), "utf8"), first, "the same tokens never seal to the same bytes");
+  const other = memoryKeychain();
+  await new Session(dir(), other).save(TOKENS);
+  k.value = other.value;
+  await assert.rejects(new Session(d, k).load(), (e: Error) => !/secret-/.test(e.message));
+});
+
+test("with nothing saved there is nothing to load, describe or clear", async () => {
+  const d = dir();
+  const k = memoryKeychain();
+  k.value = "left-from-before";
+  const s = new Session(d, k);
+  assert.equal(await s.load(), null);
+  assert.equal(await s.describe(), "plain file readable only by your user account");
+  await s.clear();
+  assert.equal(k.value, "left-from-before", "a key is removed only along with the file it sealed");
+});

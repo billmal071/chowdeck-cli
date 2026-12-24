@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addLine, cartHash, cartMismatch, parseModifier, updateItems, wireItems } from "./cart.js";
+import { addLine, cartHash, cartMismatch, checkLine, estimate, parseModifier, quantityOf, updateItems, wireItems } from "./cart.js";
 import { quoteTotal } from "./fields.js";
 import { formatMoney, toMinor } from "./money.js";
 import type { Cart } from "./store.js";
@@ -101,4 +101,73 @@ test("packs are compared when Chowdeck's cart lists them", () => {
   // Packs are Chowdeck's to name when this cart uses none.
   const plain: Cart = { vendor_id: 501, items: [{ item_id: 301, quantity: 3 }], synced: [] };
   assert.equal(cartMismatch(plain, [{ item_id: 301, type: "menu", quantity: 3, pack_reference: "auto-1" }]), null);
+});
+
+const option = (id: number, name: string, price: number, extra: object = {}) => ({ id, name, price, in_stock: true, is_active: true, ...extra });
+const group = (id: number, name: string, min: number, max: number, items: object[]) => ({ id, name, is_published: true, minimum_selection: min, maximum_selection: max, items });
+const bowl = {
+  id: 1,
+  name: "Rice bowl",
+  price: 300000,
+  in_stock: true,
+  is_active: true,
+  modifiers: [group(9, "Protein", 1, 1, [option(91, "Chicken", 150000), option(92, "Beef", 100000), option(93, "Turkey", 300000, { in_stock: false })]), group(8, "Sides", 0, 2, [option(81, "Plantain", 50000), option(82, "Salad", 40000)])],
+};
+const pick = (...specs: string[]) => specs.map(parseModifier);
+
+test("a line's price is the item plus each choice times its quantity", () => {
+  assert.equal(checkLine(bowl, 1, pick("9:91"), "cmd"), 450000);
+  assert.equal(checkLine(bowl, 3, pick("9:92", "8:81:2"), "cmd"), 500000, "per unit, whatever the quantity");
+  assert.equal(checkLine({ ...bowl, price: undefined }, 1, pick("9:91"), "cmd"), undefined, "unknown when the item has no price");
+});
+
+test("a line is refused when a required choice is missing, a group is over its limit, or a choice is unknown, sold out or repeated", () => {
+  assert.throws(() => checkLine(bowl, 1, [], "chowdeck item 5 1"), /Rice bowl needs a choice for "Protein": Chicken \(9:91\), Beef \(9:92\)\. See `chowdeck item 5 1`/);
+  assert.throws(() => checkLine(bowl, 1, pick("9:91", "9:92"), "cmd"), /"Protein" allows at most 1 choice$/);
+  assert.throws(() => checkLine(bowl, 1, pick("9:91:2"), "cmd"), /"Protein" allows at most 1 choice$/, "quantities count, not lines");
+  assert.throws(() => checkLine(bowl, 1, pick("9:91", "8:81:2", "8:82"), "cmd"), /"Sides" allows at most 2 choices$/);
+  assert.throws(() => checkLine(bowl, 1, pick("9:93"), "cmd"), /Turkey is sold out; choose another option from `cmd`/);
+  assert.throws(() => checkLine(bowl, 1, pick("9:99"), "cmd"), /modifier 9:99 is not an option of Rice bowl; see `cmd`/);
+  assert.throws(() => checkLine(bowl, 1, pick("7:91"), "cmd"), /modifier 7:91 is not an option of Rice bowl/);
+  assert.throws(() => checkLine(bowl, 1, pick("9:91", "8:81", "8:81"), "cmd"), /modifier 8:81 was given twice; use 8:81:QTY/);
+  const pair = { ...bowl, modifiers: [group(9, "Protein", 2, 3, bowl.modifiers[0]!.items)] };
+  assert.throws(() => checkLine(pair, 1, pick("9:91"), "cmd"), /needs 2 choices for "Protein"/);
+  assert.equal(checkLine(pair, 1, pick("9:91", "9:92"), "cmd"), 550000);
+  const many = { ...bowl, modifiers: [group(9, "Protein", 1, 1, Array.from({ length: 15 }, (_, n) => option(100 + n, `Option ${n}`, 0)))] };
+  assert.throws(() => checkLine(many, 1, [], "cmd"), /Option 11 \(9:111\), and more\. See/);
+  assert.throws(() => checkLine({ ...many, modifiers: [group(9, "Protein", 1, 1, [])] }, 1, [], "cmd"), /needs a choice for "Protein": \. See/, "a group with nothing left still blocks the line");
+});
+
+test("sold-out items and per-order limits are refused, counting what the cart already holds", () => {
+  assert.throws(() => checkLine({ ...bowl, in_stock: false }, 1, pick("9:91"), "cmd"), /Rice bowl is sold out/);
+  assert.throws(() => checkLine({ id: 2, in_stock: false }, 1, [], "cmd"), /this item is sold out/, "an item with no name is still described");
+  const cake = { id: 3, name: "Cake", price: 900000, in_stock: true, maximum_quantity: 2 };
+  assert.equal(checkLine(cake, 2, [], "cmd"), 900000);
+  assert.throws(() => checkLine(cake, 3, [], "cmd"), /Cake is limited to 2 per order$/);
+  assert.throws(() => checkLine(cake, 1, [], "cmd", 2), /Cake is limited to 2 per order and the cart already has 2/);
+  assert.equal(checkLine({ ...cake, maximum_quantity: 0 }, 40, [], "cmd"), 900000, "0 and null mean no limit");
+  assert.equal(checkLine({ ...cake, maximum_quantity: null }, 40, [], "cmd"), 900000);
+});
+
+test("at most 30 choices on a line, each with a whole quantity", () => {
+  assert.throws(() => parseModifier("9:91:51"), /1 to 50/);
+  assert.throws(() => parseModifier("9:91:1.5"), /GROUP_ID:OPTION_ID|1 to 50/);
+  assert.throws(() => parseModifier("9"), /GROUP_ID:OPTION_ID/);
+  assert.throws(() => parseModifier("9:91:1:1"), /GROUP_ID:OPTION_ID/);
+  const thirty = Array.from({ length: 30 }, (_, n) => parseModifier(`9:${n + 1}`));
+  assert.equal(addLine(empty(), 501, { item_id: 1, quantity: 1, modifiers: thirty }).items.length, 1);
+  assert.throws(() => addLine(empty(), 501, { item_id: 1, quantity: 1, modifiers: [...thirty, parseModifier("9:99")] }), /at most 30 modifiers per item/);
+});
+
+test("the cart's quantity of an item and its estimate count every line", () => {
+  let c = addLine(empty(), 501, { item_id: 301, quantity: 2, unit_minor: 450000, modifiers: pick("9:91") });
+  c = addLine(c, 501, { item_id: 301, quantity: 1, unit_minor: 400000, modifiers: pick("9:92") });
+  c = addLine(c, 501, { item_id: 302, quantity: 3, unit_minor: 50000 });
+  assert.equal(quantityOf(c, 301), 3);
+  assert.equal(quantityOf(c, "301"), 3, "ids compare as text");
+  assert.equal(quantityOf(c, 999), 0);
+  assert.equal(estimate(c), 2 * 450000 + 400000 + 3 * 50000);
+  assert.equal(estimate(addLine(c, 501, { item_id: 303, quantity: 1 })), null, "unknown when any line has no price");
+  assert.equal(estimate(empty()), null);
+  assert.deepEqual(wireItems(addLine(empty(), 501, { item_id: 1, quantity: 1, pack_reference: "A", modifiers: pick("9:91:2") })), [{ item_id: 1, type: "menu", quantity: 1, modifiers: [{ id: 91, menu_group_id: 9, quantity: 2 }], pack_reference: "A" }]);
 });

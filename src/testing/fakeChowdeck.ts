@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-type WireItem = { item_id: number; type: string; quantity: number; modifiers?: { id: number; menu_group_id: number; quantity: number }[] };
+type WireItem = { item_id: number; type: string; quantity: number; pack_reference?: string; modifiers?: { id: number; menu_group_id: number; quantity: number }[] };
 
 export interface FakeOptions {
   /** prepare_checkout omits every payable/total amount field. */
@@ -29,6 +29,16 @@ export interface FakeOptions {
   pageSize?: number;
   /** prepare_checkout answers without a checkout id, or with a fingerprint that is not one. */
   checkoutFault?: "noId" | "badFingerprint";
+  /** What search_vendors finds, in place of the one open restaurant. */
+  vendors?: Record<string, unknown>[];
+  /** What get_order_status answers with. */
+  orderStatus?: Record<string, unknown>;
+  /** get_checkout_status fails. */
+  paymentStatusFails?: boolean;
+  /** get_vendor_catalog answers with a vendor whose every item is out of stock (an empty list). */
+  emptyCatalog?: boolean;
+  /** get_payment_options answers with these. */
+  paymentOptions?: Record<string, unknown>[];
   /** No vouchers to discover and no balances. */
   noVouchers?: boolean;
   /** save_address answers without the new address's id. */
@@ -192,9 +202,11 @@ export class FakeChowdeck {
         if (this.opts.addressDelayMs) await new Promise((r) => setTimeout(r, this.opts.addressDelayMs));
         return ok([{ id: 11, pretty_name: "Home", city: "Lekki", state: "Lagos", country: "NG", active: true }]);
       case "search_vendors":
+        if (this.opts.vendors) return ok(this.opts.vendors);
         return ok([{ id: 501, name: `Mama Put${bad}`, vendor_type: "restaurant", is_open: true, is_temporarily_unavailable: false, currency: "NGN", location: "Yaba", minimum_delivery_time: 11, maximum_delivery_time: 21, delivery_price: 55000, minimum_order_amount: 250000 }]);
       case "get_vendor_catalog":
       {
+        if (this.opts.emptyCatalog) return ok([], { meta: { has_more: false } });
         const all = CATALOG.map((i) => ({ ...i, name: i.name + bad, currency: this.opts.catalogCurrency ?? "NGN" }));
         const size = this.opts.pageSize ?? all.length;
         const page = Number(args.page ?? 1);
@@ -207,8 +219,9 @@ export class FakeChowdeck {
         const incoming = args.items as WireItem[];
         if (name === "create_cart") this.cartItems = [];
         for (const it of incoming) {
-          const key = JSON.stringify([it.item_id, it.modifiers ?? []]);
-          this.cartItems = this.cartItems.filter((c) => JSON.stringify([c.item_id, c.modifiers ?? []]) !== key);
+          // A guess: the same item in another pack is taken to be another line.
+          const key = JSON.stringify([it.item_id, it.modifiers ?? [], it.pack_reference ?? null]);
+          this.cartItems = this.cartItems.filter((c) => JSON.stringify([c.item_id, c.modifiers ?? [], c.pack_reference ?? null]) !== key);
           if (it.quantity > 0) this.cartItems.push(it);
         }
         this.hasCart = true;
@@ -217,6 +230,7 @@ export class FakeChowdeck {
         return ok({ id: "cart-1", items: [...this.cartItems, ...extra, { item_id: 44899, type: "container", quantity: 1 }] });
       }
       case "get_payment_options":
+        if (this.opts.paymentOptions) return ok(this.opts.paymentOptions);
         return ok([{ type: "wallet", pretty_name: "Chowdeck wallet", is_current_active: true }]);
       case "prepare_checkout": {
         if (this.opts.emptyWallet) return reply({ isError: true, structuredContent: { status: "failed", code: 400, message: "Insufficient funds in wallet", data: { shortfall: 180000, currency: "NGN" } } });
@@ -269,8 +283,10 @@ export class FakeChowdeck {
       case "save_address":
         return args.confirmed === true ? ok(this.opts.saveWithoutId ? {} : { id: 12 }) : fail("Not confirmed");
       case "get_order_status":
+        if (this.opts.orderStatus) return ok(this.opts.orderStatus);
         return ok({ status: "preparing", total: 990000, currency: "NGN" });
       case "get_checkout_status":
+        if (this.opts.paymentStatusFails) return fail("No checkout for this order");
         return ok({ payment_status: "paid" });
       default:
         return fail(`unknown tool ${name}`);
