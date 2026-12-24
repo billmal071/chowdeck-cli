@@ -1214,3 +1214,152 @@ test("cart clear waits at least as long as a request may take", async () => {
     await fake.stop();
   }
 });
+
+test("tools lists what the server offers", async () => {
+  const { fake, ok } = await setup();
+  try {
+    assert.match(await ok("tools"), /get_vendor_catalog\nconfirm_checkout/);
+    assert.equal(JSON.parse(await ok("tools", "--json")).length, 2);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("search --products lists each vendor's matching products", async () => {
+  const { fake, ok } = await setup();
+  try {
+    await ok("address", "use", "11");
+    assert.match(await ok("search", "water", "--products"), /501  Mama Put[^\n]*\n    302  Water/);
+    assert.equal(fake.calls.at(-1)?.name, "search_products");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("status shows the order and its payment, and timeline its steps", async () => {
+  const { fake, ok } = await setup({ hostile: true });
+  try {
+    const status = await ok("status", "ord-1");
+    assert.match(status, /order ord-1: preparing\ntotal: ₦9,900(\.00)?\npayment: paid/);
+    const timeline = await ok("timeline", "ord-1");
+    assert.match(timeline, /2026-12-22T12:00:00Z  Order placed/);
+    assert.match(timeline, /\(upcoming\)  On the way/);
+    assert.doesNotMatch(timeline, CONTROLS);
+    assert.deepEqual(JSON.parse(await ok("timeline", "ord-empty", "--json")).data, []);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("vouchers are listed with value, expiry and whether they need an answer, and claimed only by code", async () => {
+  const { fake, run, ok } = await setup({ hostile: true });
+  try {
+    const listed = await ok("vouchers");
+    assert.match(listed, /WELCOME  Welcome gift.*₦500.*expires 2027-01-31  \(needs an answer\)/);
+    assert.doesNotMatch(listed, CONTROLS);
+    assert.match(await ok("vouchers", "balances"), /Welcome gift/);
+    assert.match(await ok("vouchers", "claim", "WELCOME", "--answer", "Rex"), /claimed voucher WELCOME/);
+    assert.deepEqual(fake.calls.at(-1), { name: "claim_voucher", args: { code: "WELCOME", currency: "NGN", security_answer: "Rex" } });
+    await ok("vouchers", "claim", "WELCOME");
+    assert.equal("security_answer" in fake.calls.at(-1)!.args, false, "no answer is invented");
+    const bad = await run("vouchers", "claim", "NOPE");
+    assert.equal(bad.code, 1);
+    assert.match(bad.err, /claim_voucher failed: No such voucher/);
+  } finally {
+    await fake.stop();
+  }
+  const none = await setup({ noVouchers: true });
+  try {
+    assert.match(await none.ok("vouchers", "list"), /no vouchers available/);
+    assert.match(await none.ok("vouchers", "balances"), /no voucher balances/);
+  } finally {
+    await none.fake.stop();
+  }
+});
+
+test("address list marks the current one, and address use refuses one that is not saved", async () => {
+  const { fake, run, ok } = await setup();
+  try {
+    assert.doesNotMatch(await ok("address", "list"), /\(current\)/);
+    assert.match((await run("address", "use", "99")).err, /address 99 is not one of your saved addresses/);
+    await ok("address", "use", "11");
+    assert.match(await ok("address"), /11  Home  Lekki, Lagos  \(current\)/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("address search lists places, and address add is a dry run until confirmed", async () => {
+  const { fake, run, ok, home } = await filledCart({ hostile: true });
+  try {
+    const found = await ok("address", "search", "test street");
+    assert.match(found, /place-1  12 Test Street, Yaba/);
+    assert.doesNotMatch(found, CONTROLS);
+    assert.match(await ok("address", "search", "nowhere"), /no matches/);
+
+    await ok("quote");
+    const dry = await ok("address", "add", "place-1", "--name", "Office", "--house-number", "12", "--floor", "3", "--direction", "Blue gate", "--tag", "work");
+    assert.match(dry, /DRY RUN: would save address Office: 12 Test Street, Lagos, Lagos, Nigeria\nRe-run with --confirm/);
+    assert.equal(fake.calls.some((c) => c.name === "save_address"), false);
+    assert.equal(state(home, "checkout.json").state, "prepared", "a dry run leaves the quote alone");
+
+    assert.match(await ok("address", "add", "place-1", "--name", "Office", "--house-number", "12", "--floor", "3", "--direction", "Blue gate", "--tag", "work", "--confirm"), /saved address Office: .* \(12\), now the delivery address/);
+    assert.deepEqual(fake.calls.at(-1), {
+      name: "save_address",
+      args: { street: "12 Test Street", city: "Lagos", state: "Lagos", country: "Nigeria", latitude: 6.5, longitude: 3.4, pretty_name: "Office", confirmed: true, house_number: "12", floor: "3", direction: "Blue gate", tag: "work" },
+    });
+    const config = JSON.parse(await ok("config", "--json"));
+    assert.equal(config.address_id, 12);
+    assert.equal(config.address_label, "Office");
+    assert.match((await run("order", "--confirm")).err, /no prepared checkout/, "the quote was for the old address");
+
+    const partial = await run("address", "add", "place-partial", "--name", "Half", "--confirm");
+    assert.match(partial.err, /could not read state, country, latitude, longitude from Chowdeck's resolved address/);
+    assert.equal(fake.calls.filter((c) => c.name === "save_address").length, 1);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("an address saved without an id in the reply does not become the delivery address", async () => {
+  const { fake, ok } = await setup({ saveWithoutId: true });
+  try {
+    await ok("address", "use", "11");
+    const saved = await ok("address", "add", "place-1", "--name", "Office", "--confirm");
+    assert.match(saved, /saved address Office/);
+    assert.doesNotMatch(saved, /now the delivery address/);
+    assert.equal(JSON.parse(await ok("config", "--json")).address_id, 11);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("an address can't be saved while an order's outcome is unknown", async () => {
+  const { fake, run, ok } = await filledCart({ confirm: "hang" });
+  try {
+    await ok("quote");
+    await run("order", "--confirm");
+    assert.match((await run("address", "add", "place-1", "--name", "Office", "--confirm")).err, /unknown outcome/);
+    assert.equal(fake.calls.some((c) => c.name === "save_address"), false);
+  } finally {
+    await fake.stop();
+  }
+});
+
+for (const checkoutFault of ["noId", "badFingerprint"] as const) {
+  test(`a checkout reply that can't be confirmed later (${checkoutFault}) is refused, and nothing is saved`, async () => {
+    const { fake, run, ok, home } = await filledCart({ checkoutFault });
+    try {
+      const r = await run("quote");
+      assert.equal(r.code, 1);
+      assert.match(r.err, /missing checkout_id or a valid quote fingerprint; rerun with --json and report it/);
+      assert.equal(existsSync(join(home, "production", "checkout.json")), false);
+      assert.match((await run("order", "--confirm")).err, /no prepared checkout/);
+      assert.equal(confirms(fake), 0);
+      assert.match((await run("quote", "--json")).err, /"quote":/, "with --json the reply is shown for the report");
+      assert.match(await ok("cart", "show"), /Jollof/i);
+    } finally {
+      await fake.stop();
+    }
+  });
+}

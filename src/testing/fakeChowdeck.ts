@@ -27,6 +27,12 @@ export interface FakeOptions {
   cartReply?: (items: WireItem[]) => Record<string, unknown>;
   /** get_vendor_catalog returns this many items a page, whatever per_page asks for. */
   pageSize?: number;
+  /** prepare_checkout answers without a checkout id, or with a fingerprint that is not one. */
+  checkoutFault?: "noId" | "badFingerprint";
+  /** No vouchers to discover and no balances. */
+  noVouchers?: boolean;
+  /** save_address answers without the new address's id. */
+  saveWithoutId?: boolean;
   /** `initialize` answers after this many milliseconds. */
   initDelayMs?: number;
   /** This many `initialize` requests are answered with HTTP 503. */
@@ -226,6 +232,8 @@ export class FakeChowdeck {
         const amounts: Record<string, number> = { subtotal, delivery_fee: 100000, service_fee: 20000 };
         if (!this.opts.omitTotal) amounts.payable = subtotal + 120000;
         const expires = this.opts.expiresAt === undefined ? new Date(Date.now() + 5 * 60_000).toISOString() : this.opts.expiresAt;
+        if (this.opts.checkoutFault === "noId") return ok({ quote: { fingerprint, currency: "NGN", amounts } });
+        if (this.opts.checkoutFault === "badFingerprint") return ok({ checkout_id: id, quote: { fingerprint: "abc123", currency: "NGN", amounts } });
         return ok({ checkout_id: id, ...(expires === null ? {} : { expires_at: expires }), quote: { fingerprint, ...(this.opts.quoteCurrency === null ? {} : { currency: this.opts.quoteCurrency ?? "NGN" }), amounts }, payment: { method: args.payment_method } });
       }
       case "confirm_checkout": {
@@ -241,6 +249,23 @@ export class FakeChowdeck {
         c.used = true;
         return ok(this.opts.confirm === "noOrderId" ? {} : { order_id: "ord-1" });
       }
+      case "search_products":
+        return ok([{ id: 501, name: "Mama Put", is_open: true, products: [{ id: 302, name: "Water", price: 30000 }] }]);
+      case "get_order_timeline":
+        return ok(args.order_id === "ord-empty" ? [] : [{ time: "2026-12-22T12:00:00Z", name: `Order placed${bad}` }, { status: "On the way" }]);
+      case "discover_vouchers":
+        return ok(this.opts.noVouchers ? [] : [{ code: "WELCOME", display_name: `Welcome gift${bad}`, value_per_redemption: 50000, currency: "NGN", expiry_time: "2027-01-31", security_question: "Your first pet?" }]);
+      case "get_voucher_balances":
+        return ok(this.opts.noVouchers ? [] : [{ code: "WELCOME", name: "Welcome gift" }]);
+      case "claim_voucher":
+        return args.code === "WELCOME" ? ok({ claimed: true }) : fail("No such voucher");
+      case "search_addresses":
+        return ok(args.query === "nowhere" ? [] : [{ place_id: "place-1", description: `12 Test Street, Yaba${bad}` }]);
+      case "resolve_address":
+        if (args.place_id === "place-partial") return ok({ street: "12 Test Street", city: "Lagos" });
+        return ok({ street: "12 Test Street", city: "Lagos", state: "Lagos", country: "Nigeria", latitude: 6.5, longitude: 3.4 });
+      case "save_address":
+        return args.confirmed === true ? ok(this.opts.saveWithoutId ? {} : { id: 12 }) : fail("Not confirmed");
       case "get_order_status":
         return ok({ status: "preparing", total: 990000, currency: "NGN" });
       case "get_checkout_status":

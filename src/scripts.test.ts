@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,4 +31,23 @@ test("shape.mjs prints structure, not the address's state, and reads PowerShell'
     assert.match(out, /currency: string {2}e\.g\. NGN/);
     assert.match(out, /delivery_fee: number {2}e\.g\. 55000/);
   }
+});
+
+test("shape.mjs skips a file it can't read without quoting it, and still prints the others", () => {
+  const dir = mkdtempSync(join(tmpdir(), "chowdeck-shape-"));
+  writeFileSync(join(dir, "broken.json"), '{"street": "12 Secret Close", ');
+  writeFileSync(join(dir, "empty.json"), "  \n");
+  writeFileSync(join(dir, "good.json"), JSON.stringify({ status: "success", data: { ids: [1, 2], "2026-12-22": "x", note: null } }));
+  const r = spawnSync(process.execPath, [script("shape.mjs"), join(dir, "broken.json"), join(dir, "empty.json"), join(dir, "missing.json"), join(dir, "good.json")], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /broken\.json: skipped, it is not valid JSON/);
+  assert.match(r.stderr, /empty\.json: skipped, it is empty/);
+  assert.match(r.stderr, /missing\.json: skipped, .*ENOENT/);
+  assert.doesNotMatch(r.stderr + r.stdout, /Secret Close/);
+  assert.match(r.stdout, /good\.json: object/);
+  assert.match(r.stdout, /status: string {2}e\.g\. success/);
+  assert.match(r.stdout, /ids: list\n\s+each: number/);
+  assert.match(r.stdout, /note: null/);
+  assert.match(r.stdout, /\(key not shown\): string/);
+  assert.doesNotMatch(r.stdout, /2026-12-22/, "a key that is itself data is not printed");
 });
