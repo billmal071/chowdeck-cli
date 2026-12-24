@@ -1649,10 +1649,23 @@ async function signIn(fake: FakeChowdeck, home: string, args: string[], extra: R
   return { code: await done, out, err, page: await page.text() };
 }
 
+/** A stand-in for a browser: node, made to write the address it is started with to a file. */
+function standInBrowser() {
+  const dir = mkdtempSync(join(tmpdir(), "chowdeck-browser-"));
+  const seen = join(dir, "seen.txt");
+  const script = join(dir, "record.cjs");
+  // NODE_OPTIONS reaches the CLI too, so the script acts only when its first argument is an address.
+  writeFileSync(script, `if (/oauth.authorize/.test(process.argv[1] || "")) { require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.argv[1]); process.exit(0); }`);
+  return { seen, env: { CHOWDECK_BROWSER: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(script)}` } };
+}
+
 test("login --no-browser prints the sign-in address, waits for the answer and saves the sign-in", async () => {
   const { fake, ok, home } = await setup();
   try {
-    const r = await signIn(fake, home, ["--no-browser"]);
+    const browser = standInBrowser();
+    const r = await signIn(fake, home, ["--no-browser"], browser.env);
+    await sleep(500);
+    assert.equal(existsSync(browser.seen), false, "no browser was started, though one was named");
     assert.match(r.page, /Signed in/i);
     assert.equal(r.code, 0, r.err);
     assert.match(r.err, /Open this address in a browser to sign in to Chowdeck \(production\)/);
@@ -1671,13 +1684,9 @@ test("login --no-browser prints the sign-in address, waits for the answer and sa
 test("login starts the program named in CHOWDECK_BROWSER with the address, and shows no scopes when none are granted", async () => {
   const { fake, home } = await setup({ noScope: true });
   try {
-    const dir = mkdtempSync(join(tmpdir(), "chowdeck-browser-"));
-    const seen = join(dir, "seen.txt");
-    // Stands in for a browser: node, told by NODE_OPTIONS to load a script that writes down what it was given.
-    const script = join(dir, "record.cjs");
-    // NODE_OPTIONS reaches the CLI too, so the script acts only when its first argument is an address.
-    writeFileSync(script, `if (/oauth.authorize/.test(process.argv[1] || "")) { require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.argv[1]); process.exit(0); }`);
-    const r = await signIn(fake, home, [], { CHOWDECK_BROWSER: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(script)}` });
+    const browser = standInBrowser();
+    const { seen } = browser;
+    const r = await signIn(fake, home, [], browser.env);
     assert.equal(r.code, 0, r.err);
     assert.match(r.err, /Opening Chowdeck sign-in \(production\)\. If no browser opens, visit:/);
     assert.equal(r.out, "signed in to Chowdeck (production)\n");
@@ -1717,13 +1726,21 @@ test("while a confirmation is under way, nothing that would change the order is 
   }
 });
 
-test("an error that is not an Error still ends the command with a message", async () => {
+test("an error is printed as its message alone, with no error name or code in front", async () => {
   const { fake, run } = await setup();
   try {
-    const r = await run("menu");
-    assert.equal(r.err, "error: usage: chowdeck menu VENDOR_ID\n", "no 'Error:' in front of the message");
-    const typed = await run("cart", "add", "501", "302", "--modifier", "x");
-    assert.match(typed.err, /^error: (?!\w*Error: )/);
+    assert.equal((await run("menu")).err, "error: usage: chowdeck menu VENDOR_ID\n");
+    // Node's own errors carry a name and a code, which are not for the user.
+    const bogus = await run("--bogus");
+    assert.match(bogus.err, /^error: Unknown option '--bogus'/);
+    assert.match((await run("menu", "501", "--page")).err, /^error: Option '--page <value>' argument missing\n$/);
+    assert.match((await run("login", "--no-browser=x")).err, /^error: Option '--no-browser' does not take an argument\n$/);
+    for (const args of [["--bogus"], ["menu", "501", "--page"], ["cart", "add", "501", "302", "--modifier", "x"], ["order", "--confirm"]]) {
+      const r = await run(...args);
+      assert.equal(r.code, 1);
+      assert.doesNotMatch(r.err, /Error|ERR_/, args.join(" "));
+    }
+    assert.equal(fake.calls.length, 0);
   } finally {
     await fake.stop();
   }
