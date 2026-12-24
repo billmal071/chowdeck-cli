@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1624,7 +1626,12 @@ test("skill install takes a project or a folder, not both, and no other word", a
 
 /** Runs `chowdeck login`, doing what the user's browser would with the address it prints. */
 async function signIn(fake: FakeChowdeck, home: string, args: string[], extra: Record<string, string> = {}) {
-  const env = { ...process.env, CHOWDECK_ENV: "production", CHOWDECK_HOME: home, CHOWDECK_KEYCHAIN: "off", CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_CLIENT_ID: `${fake.base}/client.json`, CHOWDECK_REDIRECT_PORT: "53996", CHOWDECK_ACCESS_TOKEN: "", ...extra };
+  // A port that is free now: a fixed one may be in use on the machine running the tests.
+  const probe = createServer();
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", r));
+  const port = String((probe.address() as AddressInfo).port);
+  await new Promise((r) => probe.close(r));
+  const env = { ...process.env, CHOWDECK_ENV: "production", CHOWDECK_HOME: home, CHOWDECK_KEYCHAIN: "off", CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_CLIENT_ID: `${fake.base}/client.json`, CHOWDECK_REDIRECT_PORT: port, CHOWDECK_ACCESS_TOKEN: "", ...extra };
   const child = spawn(process.execPath, [CLI, "login", ...args], { env });
   let out = "";
   let err = "";
