@@ -14,7 +14,7 @@ import { Store, type Cart, type PendingCheckout, type Settings } from "./store.j
 const usage = `chowdeck - order food on Chowdeck from the terminal
 
 Account
-  chowdeck login | logout | whoami
+  chowdeck login [--no-browser] | logout | whoami
   chowdeck config [--max-spend AMOUNT]
 
 For AI agents
@@ -53,7 +53,7 @@ Amounts given on the command line (--max-spend, --tip, --amount) are in major un
 const ANYWHERE = ["json", "sandbox", "help"];
 const GROUPS = ["skill", "address", "cart", "pay", "vouchers"];
 const TAKES: Record<string, { opts?: string[]; args: number }> = {
-  login: { args: 0 },
+  login: { opts: ["no-browser"], args: 0 },
   logout: { args: 0 },
   whoami: { args: 0 },
   tools: { args: 0 },
@@ -115,6 +115,7 @@ async function main(argv: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       json: { type: "boolean" },
+      "no-browser": { type: "boolean" },
       sandbox: { type: "boolean" },
       confirm: { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -203,7 +204,7 @@ async function main(argv: string[]): Promise<void> {
 
   switch (cmd) {
     case "login": {
-      const t = await login(env, store);
+      const t = await login(env, store, v["no-browser"] ? { open: null } : {});
       return out({ environment: env.name, scope: t.scope }, `signed in to Chowdeck (${env.name})${t.scope ? `\nscopes: ${t.scope}` : ""}`);
     }
 
@@ -675,7 +676,7 @@ async function main(argv: string[]): Promise<void> {
       args.tip = amountArg("--tip", v.tip, cart.currency);
     }
     const p = await api.call("prepare_checkout", args).catch((e: unknown) => {
-      const short = e instanceof ChowdeckError ? get(e.payload, "data.shortfall") : undefined;
+      const short = get((e as ChowdeckError).payload, "data.shortfall"); // undefined for any other error
       if (typeof short !== "number") throw e;
       const cur = text(get((e as ChowdeckError).payload, "data.currency")) || "NGN";
       throw new ChowdeckError(
@@ -774,7 +775,7 @@ async function main(argv: string[]): Promise<void> {
     if (!v.confirm) {
       return out(
         { dry_run: true, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency, payment: pending.payment, expires_at: pending.expires_at },
-        `DRY RUN: would order ${summary}.\nRe-run with --confirm to place and pay for it${pending.expires_at ? ` before ${pending.expires_at}` : ""}.`,
+        `DRY RUN: would order ${summary}.\nRe-run with --confirm to place and pay for it before ${pending.expires_at}.`,
       );
     }
 
@@ -788,6 +789,10 @@ async function main(argv: string[]): Promise<void> {
       // Everything above was checked on the checkout as it was read; it must still be that one.
       if (JSON.stringify(now) !== JSON.stringify(pending)) throw new Error("the checkout changed while this command was starting; nothing was ordered. Run `chowdeck order` to see where it stands");
       assertFresh(); // waiting for the lock takes time
+      // The attempt is logged before the checkout is marked, so a log that can't be written leaves nothing to undo.
+      await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency }).catch((e: Error) => {
+        throw new Error(`could not write the order log (${clean(e.message)}), and an order is not placed without a record of the attempt; nothing was ordered`);
+      });
       await store.saveCheckout({ ...pending, state: "confirming", confirming_pid: process.pid, confirming_at: new Date().toISOString() });
     });
     /** Records the result, unless the checkout is no longer this command's (cleared, or marked by another). */
@@ -815,23 +820,6 @@ async function main(argv: string[]): Promise<void> {
         logged = false;
         console.error(`warning: could not write the order log (${clean(e.message)}), so \`chowdeck history\` will not show this attempt's result`);
       });
-    /** Before anything is sent: puts the checkout back as it was, if it is still this command's. */
-    const unmark = () =>
-      store.lockCheckout(async () => {
-        const now = await store.checkout();
-        if (now?.checkout_id === pending.checkout_id && now.state === "confirming" && now.confirming_pid === process.pid) await store.saveCheckout(pending);
-      });
-    try {
-      await store.log({ event: "confirm_attempt", environment: env.name, checkout_id: pending.checkout_id, total_minor: pending.total_minor, currency: pending.currency });
-    } catch (e) {
-      // What stopped the log (a full disk, say) may stop this too; nothing was sent either way.
-      const restored = await unmark().then(() => true, () => false);
-      throw new Error(
-        `could not write the order log (${clean((e as Error).message)}), and an order is not placed without a record of the attempt; nothing was ordered${
-          restored ? "" : ". The checkout could not be put back either: run `chowdeck cart clear` before ordering again"
-        }`,
-      );
-    }
     let p: Record<string, unknown>;
     try {
       // Sign in and greet the server first: either can take minutes (another command may hold the
@@ -876,7 +864,8 @@ async function main(argv: string[]): Promise<void> {
 }
 
 main(process.argv.slice(2)).catch((e: unknown) => {
-  console.error("error:", cleanLines(e instanceof Error ? e.message : String(e)));
+  // String(e) is "Error: the message" for an Error, and still says something for anything else.
+  console.error("error:", cleanLines(String(e).replace(/^\w*Error: /, "")));
   if (process.argv.includes("--json") && e instanceof ChowdeckError && e.payload !== undefined) {
     console.error(safeJson(e.payload)); // what Chowdeck actually returned
   }

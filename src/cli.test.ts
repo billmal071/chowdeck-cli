@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1617,6 +1617,434 @@ test("skill install takes a project or a folder, not both, and no other word", a
     assert.match((await run("skill", "install", "--project", "--dir", "x")).err, /usage: chowdeck skill \[install \[--project \| --dir PATH\]\]/);
     assert.match((await run("skill", "remove")).err, /usage: chowdeck skill/);
     assert.equal(fake.calls.length, 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+/** Runs `chowdeck login`, doing what the user's browser would with the address it prints. */
+async function signIn(fake: FakeChowdeck, home: string, args: string[], extra: Record<string, string> = {}) {
+  const env = { ...process.env, CHOWDECK_ENV: "production", CHOWDECK_HOME: home, CHOWDECK_KEYCHAIN: "off", CHOWDECK_MCP_URL: `${fake.base}/mcp`, CHOWDECK_CLIENT_ID: `${fake.base}/client.json`, CHOWDECK_REDIRECT_PORT: "53996", CHOWDECK_ACCESS_TOKEN: "", ...extra };
+  const child = spawn(process.execPath, [CLI, "login", ...args], { env });
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (d) => (out += d));
+  const address = new Promise<string>((resolve, reject) => {
+    child.stderr.on("data", (d) => {
+      err += d;
+      const found = /^(http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?\S+)$/m.exec(err);
+      if (found) resolve(found[1]!);
+    });
+    child.on("close", () => reject(new Error(`login ended without printing an address: ${err}`)));
+  });
+  const done = new Promise<number | null>((resolve) => child.on("close", resolve));
+  const page = await fetch(await address, { redirect: "follow" });
+  return { code: await done, out, err, page: await page.text() };
+}
+
+test("login --no-browser prints the sign-in address, waits for the answer and saves the sign-in", async () => {
+  const { fake, ok, home } = await setup();
+  try {
+    const r = await signIn(fake, home, ["--no-browser"]);
+    assert.match(r.page, /Signed in/i);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /Open this address in a browser to sign in to Chowdeck \(production\)/);
+    assert.doesNotMatch(r.err, /Opening/);
+    assert.match(r.out, /signed in to Chowdeck \(production\)\nscopes: catalog:read cart:write/);
+    assert.doesNotMatch(r.out + r.err, /at1|rt1/, "the tokens are never printed");
+    process.env.CHOWDECK_TEST_NO_TOKEN = "1";
+    assert.equal(JSON.parse(await ok("whoami", "--json")).signed_in, true);
+    assert.match(await ok("menu", "501"), /Jollof rice/, "the saved sign-in works");
+  } finally {
+    delete process.env.CHOWDECK_TEST_NO_TOKEN;
+    await fake.stop();
+  }
+});
+
+test("login starts the program named in CHOWDECK_BROWSER with the address, and shows no scopes when none are granted", async () => {
+  const { fake, home } = await setup({ noScope: true });
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "chowdeck-browser-"));
+    const seen = join(dir, "seen.txt");
+    // Stands in for a browser: node, told by NODE_OPTIONS to load a script that writes down what it was given.
+    const script = join(dir, "record.cjs");
+    // NODE_OPTIONS reaches the CLI too, so the script acts only when its first argument is an address.
+    writeFileSync(script, `if (/oauth.authorize/.test(process.argv[1] || "")) { require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.argv[1]); process.exit(0); }`);
+    const r = await signIn(fake, home, [], { CHOWDECK_BROWSER: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(script)}` });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /Opening Chowdeck sign-in \(production\)\. If no browser opens, visit:/);
+    assert.equal(r.out, "signed in to Chowdeck (production)\n");
+    for (let n = 0; n < 200 && !existsSync(seen); n++) await sleep(25);
+    assert.match(readFileSync(seen, "utf8"), /127\.0\.0\.1:\d+.oauth.authorize\?.*code_challenge=/, "the address was its argument");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("logout says a sign-in was removed even when its file could not be read", async () => {
+  const { fake, ok, home } = await setup();
+  try {
+    mkdirSync(join(home, "production"), { recursive: true });
+    writeFileSync(join(home, "production", "tokens.json"), "{not json");
+    assert.match(await ok("logout"), /signed out of Chowdeck \(production\) on this computer\nChowdeck gives apps no way to end a sign-in early/);
+    assert.equal(existsSync(join(home, "production", "tokens.json")), false);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("while a confirmation is under way, nothing that would change the order is allowed", async () => {
+  const { fake, run, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    edit(home, "checkout.json", { state: "confirming", confirming_pid: 999999999, confirming_at: new Date().toISOString() });
+    for (const args of [["quote"], ["address", "use", "11"], ["pay", "use", "wallet"], ["cart", "add", "501", "302"], ["cart", "remove", "1"], ["order", "--confirm"]]) {
+      const r = await run(...args);
+      assert.equal(r.code, 1, args.join(" "));
+      assert.match(r.err, /another chowdeck command is already confirming this order, or one was interrupted before it finished\. Do NOT order again/, args.join(" "));
+    }
+    assert.equal(state(home, "checkout.json").state, "confirming");
+    assert.equal(confirms(fake), 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("an error that is not an Error still ends the command with a message", async () => {
+  const { fake, run } = await setup();
+  try {
+    const r = await run("menu");
+    assert.equal(r.err, "error: usage: chowdeck menu VENDOR_ID\n", "no 'Error:' in front of the message");
+    const typed = await run("cart", "add", "501", "302", "--modifier", "x");
+    assert.match(typed.err, /^error: (?!\w*Error: )/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+// ---- the branches the tests above leave untaken ----
+
+const success = (data: unknown, extra: object = {}) => ({ status: "success", data, ...extra });
+const edit = (home: string, file: string, change: object) => writeFileSync(join(home, "production", file), JSON.stringify({ ...state(home, file), ...change }));
+
+test("no command, help and --help all print the usage and call nothing", async () => {
+  const { fake, ok } = await setup();
+  try {
+    for (const args of [[], ["help"], ["--help"], ["menu", "--help"]]) assert.match(await ok(...args), /^chowdeck - order food on Chowdeck from the terminal/, args.join(" "));
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("skill install writes to the chosen folder, this project's, or the user's own", async () => {
+  const { fake, ok, runWith } = await setup();
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "chowdeck-skill-"));
+    assert.deepEqual(JSON.parse(await ok("skill", "install", "--dir", dir, "--json")), { installed: join(dir, "chowdeck", "SKILL.md") });
+    const userHome = mkdtempSync(join(tmpdir(), "chowdeck-userhome-"));
+    const r = await runWith({ HOME: userHome, USERPROFILE: userHome }, "skill", "install");
+    assert.equal(r.code, 0, r.err);
+    assert.equal(existsSync(join(userHome, ".claude", "skills", "chowdeck", "SKILL.md")), true);
+    const project = mkdtempSync(join(tmpdir(), "chowdeck-project-"));
+    const inProject = await new Promise<{ out: string; err: string }>((resolve) => execFile(process.execPath, [CLI, "skill", "install", "--project"], { cwd: project }, (_e, out, err) => resolve({ out, err })));
+    assert.match(inProject.out, /installed the chowdeck skill: .*chowdeck.SKILL\.md\nRun this again after updating chowdeck-cli\./, inProject.err);
+    assert.equal(existsSync(join(project, ".claude", "skills", "chowdeck", "SKILL.md")), true);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("whoami with a sign-in that names no scopes shows none", async () => {
+  const { fake, ok, home } = await setup();
+  try {
+    const now = Date.now();
+    await new Session(join(home, "production"), null).save({ access_token: "a", expires_at: now + 1000, issued_at: now });
+    assert.equal(JSON.parse(await ok("whoami", "--json")).scope, null);
+    assert.doesNotMatch(await ok("whoami"), /scopes:/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("tools shows the first line of each description", async () => {
+  const { fake, ok } = await setup({ tools: [{ name: "get_cart", description: "Reads the cart.\nSecond line that is not shown." }, { name: "bare" }] });
+  try {
+    assert.equal(await ok("tools"), "get_cart  Reads the cart.\nbare\n");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("search needs something to search for", async () => {
+  const { fake, run } = await setup();
+  try {
+    assert.match((await run("search")).err, /usage: chowdeck search "QUERY"/);
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("item explains each group's rule, and packaging and prices where the reply leaves things out", async () => {
+  const groupOf = (id: number, min: number | undefined, max: number | undefined) => ({ id, name: `G${id}`, minimum_selection: min, maximum_selection: max, items: [{ id: id * 10, name: "Opt" }] });
+  const catalog = [
+    { id: 1, name: "Platter", price: 100000, container_price: 5000, modifiers: [groupOf(1, 1, 2), groupOf(2, 2, 0), groupOf(3, 0, 2), groupOf(4, undefined, undefined), groupOf(5, 3, 3)] },
+    { id: 2, price: 70000 },
+    { id: 3, name: "Gift", currency: "USD" },
+  ];
+  const { fake, ok, home } = await setup({ replies: { get_vendor_catalog: () => success(catalog) } });
+  try {
+    const platter = await ok("item", "501", "1");
+    assert.match(platter, /the vendor may add packaging: ₦50(\.00)?\n/, "no container name, and no currency on the item");
+    assert.match(platter, /group 1: G1 \(required, choose 1 to 2\)/);
+    assert.match(platter, /group 2: G2 \(required, choose at least 2\)/);
+    assert.match(platter, /group 3: G3 \(optional, up to 2\)/);
+    assert.match(platter, /group 4: G4 \(optional\)/);
+    assert.match(platter, /group 5: G5 \(required, choose 3\)/);
+    assert.match(platter, /--modifier 1:10 {3}Opt\n/, "an option with no price shows none");
+
+    // An item with no name, then one with no price and a currency this CLI does not know.
+    await ok("address", "use", "11");
+    assert.match(await ok("cart", "add", "501", "2"), /added 1x item 2\nvendor: 501\n  1\. 1x item 2  ₦700(\.00)?\n/);
+    assert.equal(state(home, "cart.json").currency, undefined, "the items named no currency");
+    const gift = await ok("cart", "add", "501", "3", "2");
+    assert.match(gift, /added 2x Gift\n/);
+    assert.match(gift, /  2\. 2x Gift\n/, "no price is shown for a line whose price is not known");
+    assert.equal(state(home, "cart.json").currency, undefined, "an unknown currency is not recorded");
+    assert.doesNotMatch(gift, /estimate|items:/i, "and no total is offered when a price is missing");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a tip is refused when the cart does not record a currency to convert it in", async () => {
+  const { fake, run } = await filledCart({ catalogCurrency: "USD" });
+  try {
+    assert.match((await run("quote", "--tip", "200")).err, /this cart does not record the vendor's currency, so --tip can't be converted/);
+    assert.equal(fake.calls.some((c) => c.name === "prepare_checkout"), false);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("status reads a reply with no data wrapper, and says when the payment is not known", async () => {
+  const { fake, ok } = await setup({ replies: { get_order_status: () => ({ status: "success", order_status: "on the way", pin: "77" }), get_checkout_status: () => success({ reference: "x" }) } });
+  try {
+    assert.equal(await ok("status", "5"), "order 5: success\ndelivery PIN: 77\npayment: unknown\n");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("history shows what each entry has, and counts one damaged line as one", async () => {
+  const { fake, ok, home } = await setup();
+  try {
+    const dir = join(home, "production");
+    mkdirSync(dir, { recursive: true });
+    const line = (o: object) => `${JSON.stringify({ at: "2026-12-22T10:00:00Z", ...o })}\n`;
+    writeFileSync(join(dir, "orders.jsonl"), line({ event: "confirmed", order_id: 7, total_minor: 150000, currency: "GHS" }) + line({ event: "confirmed", order_id: null, total_minor: 20000 }) + line({ event: "confirm_unknown", total_minor: "?" }) + "{broken\n");
+    assert.equal(
+      await ok("history"),
+      ["2026-12-22T10:00:00Z  confirmed  order 7  GH₵1,500", "2026-12-22T10:00:00Z  confirmed  ₦200", "2026-12-22T10:00:00Z  confirm_unknown  ", "(1 damaged line in the log could not be read)", ""].join("\n"),
+    );
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a log that can't be read at all is an error, not an empty history", async () => {
+  const { fake, run, home } = await setup();
+  try {
+    mkdirSync(join(home, "production", "orders.jsonl"), { recursive: true });
+    const r = await run("history");
+    assert.equal(r.code, 1);
+    assert.match(r.err, /EISDIR/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("vouchers and balances show what the reply has and nothing it lacks", async () => {
+  const { fake, ok } = await setup({
+    replies: {
+      discover_vouchers: () => success([{ code: "PLAIN" }, { code: "CEDI", display_name: "Ghana", value_per_redemption: 1000, currency: "GHS" }, { code: "NAIRA", value_per_redemption: 1000 }]),
+      get_voucher_balances: () => success([{ code: "CODE-ONLY" }, { name: "Named", code: "N", price: 5000 }]),
+    },
+  });
+  try {
+    assert.equal(await ok("vouchers"), "  PLAIN    \n  CEDI  Ghana  GH₵10\n  NAIRA    ₦10\n");
+    assert.equal(await ok("vouchers", "balances"), "  CODE-ONLY  \n  Named    ₦50\n");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("address commands cope with no saved addresses, a missing id, and replies shaped another way", async () => {
+  const { fake, run, ok } = await setup({
+    replies: {
+      get_saved_addresses: () => success({ addresses: [] }),
+      search_addresses: () => success({ predictions: [{ place_id: "p1", name: "Named place" }, { place_id: "p2", description: "Described place" }] }),
+      resolve_address: () => ({ status: "success", formatted_address: "5 Flat Road", locality: "Ikeja", region: "Lagos", country: "Nigeria", location: { lat: 6.6, lng: 3.3 } }),
+      save_address: () => success({ address: { id: "addr-9" } }),
+    },
+  });
+  try {
+    assert.equal(await ok("address", "list"), "no saved addresses; add one with `chowdeck address search`\n");
+    assert.match((await run("address", "use")).err, /usage: chowdeck address use ADDRESS_ID/);
+    assert.match((await run("address", "use", "11")).err, /address 11 is not one of your saved addresses/);
+    assert.match(await ok("address", "search", "road"), /  p1  Named place\n  p2  Described place\n/);
+    assert.match(await ok("address", "add", "p1", "--name", "Flat", "--confirm"), /saved address Flat: 5 Flat Road, Ikeja, Lagos, Nigeria \(addr-9\), now the delivery address/);
+    assert.deepEqual(fake.calls.at(-1)?.args, { street: "5 Flat Road", city: "Ikeja", state: "Lagos", country: "Nigeria", latitude: 6.6, longitude: 3.3, pretty_name: "Flat", confirmed: true });
+    assert.equal(JSON.parse(await ok("config", "--json")).address_id, "addr-9");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("cart show lists choices with their quantities and the estimate in the cart's currency", async () => {
+  const { fake, ok, home } = await setup();
+  try {
+    mkdirSync(join(home, "production"), { recursive: true });
+    const cart = { vendor_id: 501, currency: "GHS", items: [{ item_id: 1, quantity: 2, label: "Bowl", unit_minor: 2500, modifiers: [{ menu_group_id: 9, id: 91, quantity: 2 }, { menu_group_id: 8, id: 81, quantity: 1 }] }, { item_id: 2, quantity: 1, unit_minor: 1000 }], synced: [] };
+    writeFileSync(join(home, "production", "cart.json"), JSON.stringify(cart));
+    const shown = await ok("cart", "show");
+    assert.match(shown, /  1\. 2x Bowl \[9:91x2, 8:81\]  GH₵50\n/);
+    assert.match(shown, /  2\. 1x item 2  GH₵10\n/);
+    assert.match(shown, /GH₵60/, "the estimate, in the cart's currency");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("cart clear says nothing about a quote that was only prepared, or when there was none", async () => {
+  const { fake, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    assert.equal(await ok("cart", "clear"), "cart cleared\n");
+    assert.equal(await ok("cart", "clear"), "cart cleared\n");
+    // A confirmation with no time recorded can't be shown to be recent, so it does not block the clear.
+    await ok("cart", "add", "501", "302");
+    await ok("quote");
+    edit(home, "checkout.json", { state: "confirming", confirming_pid: process.pid, confirming_at: undefined });
+    assert.match(await ok("cart", "clear"), /the previous checkout was confirming/);
+    await ok("cart", "add", "501", "302");
+    await ok("quote");
+    edit(home, "checkout.json", { state: "confirming", confirming_pid: undefined, confirming_at: new Date().toISOString() });
+    assert.match(await ok("cart", "clear"), /the previous checkout was confirming/, "nor one with no process recorded");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a wallet shortfall with no currency is shown in naira, and any other refusal is passed on as it is", async () => {
+  const short = await filledCart({ replies: { prepare_checkout: () => ({ status: "failed", message: "Insufficient funds", data: { shortfall: 5000 } }) } });
+  try {
+    assert.match((await short.run("quote")).err, /your Chowdeck wallet is ₦50(\.00)? short/);
+  } finally {
+    await short.fake.stop();
+  }
+  const closed = await filledCart({ replies: { prepare_checkout: () => ({ status: "failed", message: "Vendor is closed", data: { shortfall: "unknown" } }) } });
+  try {
+    const r = await closed.run("quote");
+    assert.match(r.err, /^error: prepare_checkout failed: Vendor is closed\n$/);
+    assert.doesNotMatch(r.err, /wallet/);
+  } finally {
+    await closed.fake.stop();
+  }
+});
+
+test("a quote with no list of amounts, no packaging and no address label still shows the total and where it goes", async () => {
+  const fingerprint = "a".repeat(64);
+  const expires = new Date(Date.now() + 300_000).toISOString();
+  const bare = await filledCart({
+    cartReply: (items) => ({ id: "cart-1", items }),
+    replies: { prepare_checkout: () => success({ checkout_id: "chk-9", expires_at: expires, quote: { fingerprint, currency: "NGN", payable: 500000 } }) },
+  });
+  try {
+    edit(bare.home, "settings.json", { address_label: "" });
+    const out = await bare.ok("quote");
+    assert.match(out, /^to pay: ₦5,000(\.00)? \(from quote\.payable\)\ndeliver to: 11\npay with: wallet\n/);
+    assert.doesNotMatch(out, /packaging/);
+    assert.match(await bare.ok("order"), /DRY RUN: would order 1x Jollof rice, 2x Water for ₦5,000(\.00)?, paid by wallet, to 11\.\nRe-run with --confirm to place and pay for it before /);
+    // A line with no label is named by its id.
+    const cart = state(bare.home, "cart.json");
+    edit(bare.home, "cart.json", { items: cart.items.map((i: Record<string, unknown>) => ({ ...i, label: undefined })) });
+    assert.match(await bare.ok("order"), /would order 1x item 301, 2x item 302 for/);
+  } finally {
+    await bare.fake.stop();
+  }
+  const packed = await filledCart({ cartReply: (items) => ({ id: "cart-1", items: [...items, { item_id: 1, type: "container", quantity: 1 }, { item_id: 2, type: "container", quantity: 2 }, { item_id: 3, type: "container", quantity: 0 }] }) });
+  try {
+    assert.match(await packed.ok("quote"), /packaging added by Chowdeck: 2 lines \(its cost is in the total\)/);
+  } finally {
+    await packed.fake.stop();
+  }
+});
+
+test("order refuses a checkout whose cart, currency or failure record was changed under it", async () => {
+  const { fake, run, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    const cart = state(home, "cart.json");
+    edit(home, "cart.json", { delivery_note: "changed behind the CLI's back" });
+    assert.match((await run("order", "--confirm")).err, /the cart or address changed since the quote; run `chowdeck quote` again/);
+    writeFileSync(join(home, "production", "cart.json"), JSON.stringify(cart));
+    assert.match(await ok("order"), /DRY RUN/);
+    edit(home, "checkout.json", { currency: "USD" });
+    assert.match((await run("order", "--confirm")).err, /the quote's currency is not one this CLI knows, so its total can't be checked/);
+    edit(home, "checkout.json", { currency: "NGN", state: "failed", error: undefined });
+    assert.match((await run("order", "--confirm")).err, /the last confirmation failed \(see history\); run `chowdeck quote` again/);
+    assert.equal(confirms(fake), 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a confirmation refused for its sign-in is sent once more and no further, and is a definite refusal", async () => {
+  const { fake, run, ok, home } = await filledCart({ confirm: "unauthorized" });
+  try {
+    await ok("quote");
+    const r = await run("order", "--confirm");
+    assert.equal(r.code, 1);
+    assert.match(r.err, /Chowdeck rejected the session; run `chowdeck login` again\. No order was confirmed/);
+    assert.equal(confirms(fake), 2, "one resend with a renewed sign-in");
+    assert.equal(state(home, "checkout.json").state, "failed");
+    assert.match(await ok("history"), /confirm_failed/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("when the sign-in can't be renewed for the confirmation, nothing more is sent and the outcome is left unknown", async () => {
+  process.env.CHOWDECK_TEST_NO_TOKEN = "1";
+  const { fake, run, ok, home } = await setup({ confirm: "unauthorized" });
+  try {
+    const now = Date.now();
+    // A sign-in whose access token still works but whose refresh token Chowdeck no longer accepts.
+    await new Session(join(home, "production"), null).save({ access_token: "at1", refresh_token: "ended", expires_at: now + 3_600_000, issued_at: now, client_id: "c", issuer: fake.base, token_endpoint: `${fake.base}/oauth/token`, resource: `${fake.base}/mcp` });
+    await ok("address", "use", "11");
+    await ok("cart", "add", "501", "302");
+    await ok("quote");
+    const r = await run("order", "--confirm");
+    assert.equal(r.code, 1);
+    assert.match(r.err, /the sign-in has ended; run `chowdeck login` again\. The order may or may not have been placed\. Do NOT order again/);
+    assert.equal(confirms(fake), 1);
+    assert.equal(state(home, "checkout.json").state, "unknown");
+    assert.match(await ok("history"), /confirm_unknown/);
+  } finally {
+    delete process.env.CHOWDECK_TEST_NO_TOKEN;
+    await fake.stop();
+  }
+});
+
+test("XDG_CONFIG_HOME is used when it is a full path and CHOWDECK_HOME is not set", async () => {
+  const { fake, runWith } = await setup();
+  try {
+    const xdg = mkdtempSync(join(tmpdir(), "chowdeck-xdg-"));
+    const r = await runWith({ CHOWDECK_HOME: "", XDG_CONFIG_HOME: xdg }, "config", "--max-spend", "7");
+    assert.equal(r.code, 0, r.err);
+    assert.equal(JSON.parse(readFileSync(join(xdg, "chowdeck", "production", "settings.json"), "utf8")).max_spend, 7);
   } finally {
     await fake.stop();
   }

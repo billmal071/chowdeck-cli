@@ -101,6 +101,15 @@ test("an event stream that ends without the answer, or holds something unreadabl
   }
 });
 
+test("a reply that does not say what kind it is, is read as JSON", async () => {
+  const s = await serve((seen) => ({ body: JSON.stringify({ jsonrpc: "2.0", id: seen.id, result: { structuredContent: { status: "success", data: 1 } } }) }));
+  try {
+    assert.equal((await new McpClient(s.url, token).call("x")).data, 1);
+  } finally {
+    await s.stop();
+  }
+});
+
 test("the payload is the structured content, else JSON in the first text block, else the text itself", () => {
   assert.deepEqual(toolPayload({ structuredContent: { status: "success" }, content: [{ type: "text", text: '{"status":"failed"}' }] }), { status: "success" });
   assert.deepEqual(toolPayload({ content: [{ type: "image" }, { type: "text", text: '{"status":"success","data":[1]}' }] }), { status: "success", data: [1] });

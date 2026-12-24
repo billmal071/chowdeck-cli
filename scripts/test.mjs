@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const FLOORS = { lines: 96, functions: 93, branches: 87 };
+const FLOORS = { lines: 100, functions: 100, branches: 100 };
 
 execFileSync(process.execPath, ["scripts/build.mjs"], { stdio: "inherit" });
 const tests = readdirSync("dist", { recursive: true })
@@ -24,6 +24,7 @@ const args = [
   "--experimental-test-coverage",
   "--test-coverage-exclude=dist/**/*.test.js",
   "--test-coverage-exclude=dist/testing/**",
+  "--test-coverage-exclude=**/chowdeck-browser-*/**", // a stand-in browser that one test writes to a temp folder
   ...Object.entries(FLOORS).map(([what, floor]) => `--test-coverage-${what}=${floor}`),
   ...tests,
 ];

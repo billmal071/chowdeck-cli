@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -120,4 +120,10 @@ test("a lock whose owner exists but belongs to someone else is not taken over", 
   writeFileSync(file, `${DEAD_PID} gone`); // let the waiter finish
   await waiting;
   assert.equal(ran, true);
+});
+
+test("work that removes its own lock file ends without an error", async () => {
+  const file = lockFile();
+  assert.equal(await withLock(file, "busy", async () => (rmSync(file), "done")), "done");
+  assert.equal(existsSync(file), false);
 });
