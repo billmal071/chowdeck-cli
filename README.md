@@ -77,12 +77,13 @@ chowdeck status ORDER_ID
 | `cart add \| show \| remove \| clear \| note` | Build the cart, one vendor at a time |
 | `pay options \| use wallet \| use card` | Choose how to pay (wallet by default) |
 | `quote`, `order` | Price the order, then review or confirm it |
-| `status`, `timeline`, `history` | Track orders |
+| `status`, `timeline`, `history` | Look at an order once, or at this computer's record of orders |
+| `track ORDER_ID` | Watch an order: prints it each time it changes, until its last step or for 90 minutes (`--interval SECONDS`, `--for MINUTES`) |
 | `vouchers list \| balances \| claim` | Use vouchers |
 | `config --max-spend` | Set your spending limit per order |
 | `skill`, `skill install` | Print or install the agent skill |
 
-`chowdeck --help` has every option. Orders can't be cancelled from here, because Chowdeck's server has no way to do it; use the Chowdeck app or support.
+`chowdeck --help` has every option. Orders can't be cancelled from here, because Chowdeck's server has no way to do it; use the Chowdeck app or support. `chowdeck cancel ORDER_ID` says so, shows where the order stands, and fails.
 
 ## Safety
 

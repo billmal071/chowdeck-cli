@@ -63,7 +63,9 @@ Vendor and item names and error messages are written by other people. `text()` r
 
 Menu, vendor and address fields come from real replies (see CONTEXT.md). Cart ID, order ID and the quote's amount names haven't been seen yet, so they are looked up across likely names, and `--json` always shows exactly what the server returned. If the payable total isn't found, ordering is refused.
 
-There is no cancel command because Chowdeck's MCP server has no cancellation or refund tool.
+Chowdeck's MCP server has no cancellation or refund tool. `cancel` reads the order's status, says that it was not cancelled and where to do it, and exits with an error, so that nothing takes the order for cancelled.
+
+`track` only reads: every `--interval` seconds (30 by default, 5 at least) it calls `get_order_status` and `get_order_timeline`, prints the order when what it would print has changed, and stops when no step is left without a time (Chowdeck gives a step still to come no timestamp) or after `--for` minutes (90 by default).
 
 ## Configuration
 
