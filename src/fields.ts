@@ -33,8 +33,8 @@ export const clean = (s: string): string => s.replace(REORDER, "").replace(CONTR
 export const cleanLines = (s: string): string => s.split("\n").map(clean).join("\n");
 
 /** JSON for the terminal: the same data, with those characters written as \\u escapes. */
-export const safeJson = (v: unknown): string =>
-  JSON.stringify(v, null, 2).replace(UNSAFE_IN_JSON, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+export const safeJson = (v: unknown, indent = 2): string =>
+  JSON.stringify(v, null, indent).replace(UNSAFE_IN_JSON, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export const text = (v: unknown): string => (v === undefined || v === null ? "" : clean(String(v)));
 

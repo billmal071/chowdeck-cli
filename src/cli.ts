@@ -38,6 +38,8 @@ Cart and checkout
   chowdeck quote [--tip AMOUNT] [--promo CODE]...  syncs the cart and prepares a checkout (pays nothing)
   chowdeck order [--confirm]                       dry run, or place and pay for the quoted order
   chowdeck status ORDER_ID | timeline ORDER_ID | history
+  chowdeck track ORDER_ID [--interval SECONDS] [--for MINUTES]   watch an order until its last step (default: look every 30 s, for 90 min)
+  chowdeck cancel ORDER_ID                         explains where to cancel: Chowdeck offers apps no way to do it
 
 Vouchers
   chowdeck vouchers [list] | balances | claim CODE [--answer TEXT]
@@ -81,6 +83,8 @@ const TAKES: Record<string, { opts?: string[]; args: number }> = {
   order: { opts: ["confirm"], args: 0 },
   status: { args: 1 },
   timeline: { args: 1 },
+  track: { opts: ["interval", "for"], args: 1 },
+  cancel: { args: 1 },
   vouchers: { args: 0 },
   "vouchers list": { args: 0 },
   "vouchers balances": { args: 0 },
@@ -140,6 +144,8 @@ async function main(argv: string[]): Promise<void> {
       delivery: { type: "string" },
       project: { type: "boolean" },
       dir: { type: "string" },
+      interval: { type: "string" },
+      for: { type: "string" },
     },
   });
   const [cmd, ...pos] = positionals;
@@ -329,7 +335,7 @@ async function main(argv: string[]): Promise<void> {
       const currency = text(pick(d, "currency")) || "NGN";
       const total = pick(d, "total", "amount", "total_amount");
       const lines = [
-        `order ${pos[0]}: ${text(pick(d, "status", "order_status")) || "unknown status"}`,
+        `order ${pos[0]}: ${statusOf(order, "unknown status")}`,
         typeof total === "number" ? `total: ${formatMoney(total, currency)}` : "",
         pick(d, "delivery_pin", "pin") ? `delivery PIN: ${text(pick(d, "delivery_pin", "pin"))}` : "",
         `payment: ${text(pick(payment, "data.payment_status", "payment_status", "error")) || "unknown"}`,
@@ -340,9 +346,44 @@ async function main(argv: string[]): Promise<void> {
     case "timeline": {
       if (!pos[0]) throw new Error("usage: chowdeck timeline ORDER_ID");
       const p = await api.call("get_order_timeline", { order_id: idArg(pos[0]) });
-      const steps = list(p, "data", "data.timeline", "data.milestones");
-      const lines = steps.map((s) => `  ${text(pick(s, "time", "timestamp", "at")) || "(upcoming)"}  ${name(s) || text(pick(s, "status", "milestone"))}`);
+      const lines = stepsOf(p).map(stepLine);
       return out(p, lines.length ? lines.join("\n") : JSON.stringify(p, null, 2));
+    }
+
+    case "track": {
+      if (!pos[0]) throw new Error("usage: chowdeck track ORDER_ID [--interval SECONDS] [--for MINUTES]");
+      const every = v.interval === undefined ? 30 : Number(v.interval || NaN);
+      if (!(every >= 5)) throw new Error("--interval must be 5 seconds or more");
+      const minutes = v.for === undefined ? 90 : Number(v.for || NaN);
+      if (!(minutes > 0)) throw new Error("--for must be a number of minutes above 0");
+      const until = Date.now() + minutes * 60_000;
+      let shown = "";
+      // Only reads: each look asks for the order's status and its timeline, and changes nothing.
+      for (;;) {
+        const order = await api.call("get_order_status", { order_id: idArg(pos[0]) });
+        const timeline = await api.call("get_order_timeline", { order_id: idArg(pos[0]) });
+        const steps = stepsOf(timeline);
+        const view = [`order ${pos[0]}: ${statusOf(order)}`, ...(steps.length ? steps.map(stepLine) : ["  (Chowdeck lists no steps yet)"])].join("\n");
+        if (view !== shown) {
+          shown = view;
+          const at = new Date();
+          console.log(v.json ? safeJson({ at: at.toISOString(), order, timeline }, 0) : cleanLines(`${at.toTimeString().slice(0, 5)}  ${view}\n`));
+        }
+        // Chowdeck marks a step still to come by giving it no time; when none is left, the order is over.
+        const finished = steps.length > 0 && steps.every(stepTime);
+        if (finished || Date.now() + every * 1000 > until) {
+          if (v.json) return void console.log(safeJson(finished ? { finished } : { finished, watched_minutes: minutes }, 0));
+          return void console.log(finished ? "Every step has happened; stopped watching." : `Still under way after ${minutes} minutes; stopped watching. Run \`chowdeck track ${clean(pos[0])}\` again to go on.`);
+        }
+        await new Promise((r) => setTimeout(r, every * 1000));
+      }
+    }
+
+    case "cancel": {
+      if (!pos[0]) throw new Error("usage: chowdeck cancel ORDER_ID");
+      const order = await api.call("get_order_status", { order_id: idArg(pos[0]) });
+      // Chowdeck's MCP server has no cancellation tool. Saying so as a failure keeps an agent from taking the order for cancelled.
+      throw new Error(`Chowdeck's server gives apps no way to cancel an order, so order ${pos[0]} was NOT cancelled (its status: ${statusOf(order)}). Cancel it in the Chowdeck app or ask Chowdeck support.`);
     }
 
     case "history": {
@@ -384,6 +425,26 @@ async function main(argv: string[]): Promise<void> {
   }
 
   // ---- helpers that need the command context ----
+
+  /** An order's status in Chowdeck's own word. */
+  function statusOf(order: unknown, missing = "unknown"): string {
+    return text(pick(pick(order, "data") ?? order, "status", "order_status")) || missing;
+  }
+
+  function stepsOf(timeline: unknown): Record<string, unknown>[] {
+    return list(timeline, "data", "data.timeline", "data.milestones");
+  }
+
+  /** When a step happened; empty for one still to come. */
+  function stepTime(step: unknown): string {
+    return text(pick(step, "time", "timestamp", "at"));
+  }
+
+  function stepLine(step: unknown): string {
+    const eta = pick(step, "eta", "eta_minutes");
+    const toGo = !stepTime(step) && typeof eta === "number" ? ` (about ${eta} min)` : "";
+    return `  ${stepTime(step) || "(upcoming)"}  ${name(step) || text(pick(step, "status", "milestone"))}${toGo}`;
+  }
 
   function money(o: unknown, sign = ""): string {
     const p = price(o);
@@ -858,7 +919,7 @@ async function main(argv: string[]): Promise<void> {
     await settle({ ...pending, state: "confirmed", order_id: orderId ?? null }, true);
     return out(
       { order_id: orderId ?? null, response: p },
-      `ordered ${summary}${orderId !== undefined ? `\norder id: ${text(orderId)} (track with \`chowdeck status ${text(orderId)}\`)` : `\nThe reply had no recognisable order id; ${logged ? "the full reply is in `chowdeck history --json`." : "find the order in the Chowdeck app."}`}`,
+      `ordered ${summary}${orderId !== undefined ? `\norder id: ${text(orderId)} (watch it with \`chowdeck track ${text(orderId)}\`)` : `\nThe reply had no recognisable order id; ${logged ? "the full reply is in `chowdeck history --json`." : "find the order in the Chowdeck app."}`}`,
     );
   }
 }

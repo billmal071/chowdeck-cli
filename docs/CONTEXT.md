@@ -10,14 +10,15 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (238 tests; every line, branch and function is run by a test, and `npm test` fails if one is not); see "Not yet tested" under Decisions |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (244 tests; every line, branch and function is run by a test, and `npm test` fails if one is not); see "Not yet tested" under Decisions |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
 | Live test against Chowdeck | **Partly done (2026-12-22, production, by the user):** sign-in, tools, search, menu, item, addresses, cart sync and payment options work. `prepare_checkout` was reached but refused (empty wallet), so no real quote or order has been seen |
 | Saved sign-in | Encrypted with the key in the system keychain; verified with a real Linux keyring. macOS and Windows code is tested only with stand-ins for the system tools |
 | Sandbox | Registration is disabled; Chowdeck must provision an account (asked for on 2026-12-22 if the user sent the request). Until then use production for browsing and quotes only, with `config --max-spend 1` |
-| Cancel orders | Not possible: the MCP server has no cancellation tool |
+| Cancel orders | Not possible: the MCP server has no cancellation tool (22 tools listed on 2026-12-24, none cancels). `cancel` says so and fails |
+| Watch an order (`track`) | Built against guessed replies; needs a real order to check the field names |
 | CI and releases | GitHub Actions: `ci.yml` runs typecheck and tests on Node 24 (Linux, macOS, Windows), fails below the coverage floors in `scripts/test.mjs`, and checks the npm package's contents. `release.yml` publishes to npm when a GitHub release is published, through npm trusted publishing (no token in the repo); it can't work until the package exists on npm and the trusted publisher is added there. Dependabot updates npm and Actions weekly |
 
 ## Key findings (2026-12-22)
@@ -47,7 +48,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 - **One command at a time changes local state** (`checkout.lock`), and a command given an option it doesn't take does nothing.
 - **Test-driven** (decided 2026-12-22): a failing test comes before the code that makes it pass. `npm test` enforces coverage floors.
 - **Every change goes through a pull request and a code review before it is merged** (decided 2026-12-22), Dependabot's included. See `AGENTS.md`.
-- **Tested only against guessed replies:** `address search` and `address add`, `timeline`, the voucher commands, `search --products` and `tools`. Their replies have not been seen from the real server, so the fake server answers with the names the CLI already reads (`place_id`, `latitude`, `data.id` and so on); the tests show what the CLI does with such a reply, not that Chowdeck sends one. **Not tested:** `login` opening the system's own browser (tests use `--no-browser` or a stand-in named in `CHOWDECK_BROWSER`), and each system's real keychain tool (tests give the commands to a stand-in). Full coverage means every line ran, not that every reply Chowdeck can send was tried.
+- **Tested only against guessed replies:** `address search` and `address add`, `timeline` and `track` (a step's time is looked for under `time`, `timestamp` or `at`, its minutes to go under `eta` or `eta_minutes`; if the real names differ, `track` never sees a step as done and stops only at its time limit), the voucher commands, `search --products` and `tools`. Their replies have not been seen from the real server, so the fake server answers with the names the CLI already reads (`place_id`, `latitude`, `data.id` and so on); the tests show what the CLI does with such a reply, not that Chowdeck sends one. **Not tested:** `login` opening the system's own browser (tests use `--no-browser` or a stand-in named in `CHOWDECK_BROWSER`), and each system's real keychain tool (tests give the commands to a stand-in). Full coverage means every line ran, not that every reply Chowdeck can send was tried.
 - **Repo:** https://github.com/billmal071/chowdeck-cli (public, `main`). Commits are authored as `billmal071 <5255082+billmal071@users.noreply.github.com>` with no AI trailers, at the user's request. License MIT.
 
 ## Next steps
