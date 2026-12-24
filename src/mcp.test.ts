@@ -177,6 +177,19 @@ test("a refused token is renewed and the request sent once more; a second refusa
   }
 });
 
+test("a tool call refused twice for its token is a definite refusal, sent exactly twice", async () => {
+  const s = await serve(() => ({ status: 401 }));
+  try {
+    const e = await failure(new McpClient(s.url, token).call("confirm_checkout"));
+    assert.match(e.message, /Chowdeck rejected the session; run `chowdeck login` again/);
+    assert.equal(e.uncertain, false, "a 401 is refused before the request is processed");
+    assert.equal(e.tool, "confirm_checkout");
+    assert.equal(s.seen.filter((x) => x.method === "tools/call").length, 2);
+  } finally {
+    await s.stop();
+  }
+});
+
 test("a token that can't be had is reported as it is, and nothing is sent", async () => {
   const s = await serve((seen) => result(seen, { status: "success" }));
   try {
@@ -196,7 +209,7 @@ test("a token that can't be had is reported as it is, and nothing is sent", asyn
 test("no answer in time is an unknown outcome for the call, but a definite failure while greeting", async () => {
   const slowCall = await serve(() => ({ hang: true }));
   try {
-    const e = await failure(new McpClient(slowCall.url, token, 300).call("confirm_checkout"));
+    const e = await failure(new McpClient(slowCall.url, token, 1000).call("confirm_checkout"));
     assert.match(e.message, /no response from Chowdeck/);
     assert.equal(e.uncertain, true);
     assert.equal(e.tool, "confirm_checkout");
@@ -205,7 +218,7 @@ test("no answer in time is an unknown outcome for the call, but a definite failu
   }
   const slowGreeting = await serve(() => ({ hang: true }), () => ({ hang: true }));
   try {
-    const e = await failure(new McpClient(slowGreeting.url, token, 300).call("confirm_checkout"));
+    const e = await failure(new McpClient(slowGreeting.url, token, 1000).call("confirm_checkout"));
     assert.match(e.message, /no response from Chowdeck/);
     assert.equal(e.uncertain, false, "the tool call was never sent");
     assert.equal(slowGreeting.seen.some((x) => x.method === "tools/call"), false);

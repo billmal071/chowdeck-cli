@@ -18,6 +18,7 @@ if (!tests.length) {
 }
 const args = [
   "--test",
+  "--test-timeout=120000", // a test that hangs (a lock never released, say) fails; it does not stall the run
   "--experimental-test-coverage",
   "--test-coverage-exclude=dist/**/*.test.js",
   "--test-coverage-exclude=dist/testing/**",
