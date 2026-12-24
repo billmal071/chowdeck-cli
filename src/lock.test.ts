@@ -109,7 +109,7 @@ test("a lock whose folder is missing fails at once and does not wait", async () 
 
 test("a lock whose owner exists but belongs to someone else is not taken over", { skip: process.platform === "win32" }, async () => {
   const file = lockFile();
-  writeFileSync(file, "1 another-user"); // process 1 is always running, and is not ours to signal
+  writeFileSync(file, "1 another-user"); // process 1 is always running; unless the tests run as root it is not ours to signal
   let ran = false;
   const waiting = withLock(file, "busy", async () => {
     ran = true;
