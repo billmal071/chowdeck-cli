@@ -10,7 +10,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (171 tests; line coverage 99%); see "Not yet tested" under Decisions |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (173 tests; line coverage 99%); see "Not yet tested" under Decisions |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
@@ -47,7 +47,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 - **One command at a time changes local state** (`checkout.lock`), and a command given an option it doesn't take does nothing.
 - **Test-driven** (decided 2026-12-22): a failing test comes before the code that makes it pass. `npm test` enforces coverage floors.
 - **Every change goes through a pull request and a code review before it is merged** (decided 2026-12-22), Dependabot's included. See `AGENTS.md`.
-- **Not yet tested:** `address search` and `address add`, `timeline`, the voucher commands, `tools`, and the `login` command itself (the sign-in flow behind it is tested). For the first four, replies have not been seen from the real server, so the fake server has no shape for them.
+- **Tested only against guessed replies:** `address search` and `address add`, `timeline`, the voucher commands, `search --products` and `tools`. Their replies have not been seen from the real server, so the fake server answers with the names the CLI already reads (`place_id`, `latitude`, `data.id` and so on); the tests show what the CLI does with such a reply, not that Chowdeck sends one. **Not tested:** the `login` command itself (the sign-in flow behind it is tested), and the commands that run each system's real keychain tool.
 - **Repo:** https://github.com/billmal071/chowdeck-cli (public, `main`). Commits are authored as `billmal071 <5255082+billmal071@users.noreply.github.com>` with no AI trailers, at the user's request. License MIT.
 
 ## Next steps

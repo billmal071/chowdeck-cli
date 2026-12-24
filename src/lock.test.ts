@@ -106,3 +106,18 @@ test("a lock whose folder is missing fails at once and does not wait", async () 
   await assert.rejects(withLock(join(lockFile(), "missing", "x.lock"), "busy", async () => 1), /ENOENT|ENOTDIR/);
   assert.ok(Date.now() - started < 2000);
 });
+
+test("a lock whose owner exists but belongs to someone else is not taken over", { skip: process.platform === "win32" }, async () => {
+  const file = lockFile();
+  writeFileSync(file, "1 another-user"); // process 1 is always running, and is not ours to signal
+  let ran = false;
+  const waiting = withLock(file, "busy", async () => {
+    ran = true;
+  });
+  await sleep(400);
+  assert.equal(ran, false);
+  assert.equal(readFileSync(file, "utf8"), "1 another-user");
+  writeFileSync(file, `${DEAD_PID} gone`); // let the waiter finish
+  await waiting;
+  assert.equal(ran, true);
+});

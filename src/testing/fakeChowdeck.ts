@@ -249,6 +249,8 @@ export class FakeChowdeck {
         c.used = true;
         return ok(this.opts.confirm === "noOrderId" ? {} : { order_id: "ord-1" });
       }
+      // From here to save_address the replies are guesses: none has been seen from the real server.
+      // They are shaped to the names the CLI reads, so they test the CLI, not Chowdeck's contract.
       case "search_products":
         return ok([{ id: 501, name: "Mama Put", is_open: true, products: [{ id: 302, name: "Water", price: 30000 }] }]);
       case "get_order_timeline":
