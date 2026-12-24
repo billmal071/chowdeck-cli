@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { withLock } from "./lock.js";
 import { Session } from "./session.js";
-import { FakeChowdeck, type FakeOptions } from "./testing/fakeChowdeck.js";
+import { FakeChowdeck, HOSTILE, type FakeOptions } from "./testing/fakeChowdeck.js";
 
 /** Anything that can move the cursor, hide text or reorder it. Newlines are checked separately. */
 const CONTROLS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u2028\u2029]/;
@@ -2076,33 +2076,36 @@ test("XDG_CONFIG_HOME is used when it is a full path and CHOWDECK_HOME is not se
 
 // ---- track and cancel ----
 
+type Look = { status?: string; steps?: Record<string, unknown>[]; http?: number; failed?: string };
 /** Replies that move on by one each time the order's status is asked for; the last one stays. */
-function unfolding(rounds: { status: string; steps: Record<string, unknown>[] }[]) {
+function unfolding(looks: Look[]) {
   let asked = 0;
-  const now = () => rounds[Math.min(asked, rounds.length) - 1]!;
+  const now = () => looks[Math.min(asked, looks.length) - 1]!;
   return {
-    get_order_status: () => (asked++, success({ status: now().status })),
-    get_order_timeline: () => success(now().steps),
+    get_order_status: () => {
+      asked++;
+      if (now().http) return { http: now().http };
+      if (now().failed) return { status: "failed", message: now().failed };
+      return success({ status: now().status });
+    },
+    get_order_timeline: () => success(now().steps ?? []),
   };
 }
+const looksAt = (fake: FakeChowdeck) => fake.calls.filter((c) => c.name === "get_order_status").length;
+const placed = { time: "2026-12-22T12:00:00Z", name: "Order placed" };
+const onTheWay = [placed, { name: "Rider on the way", eta: 12 }, { name: "Delivered" }];
+const arrived = [placed, { time: "2026-12-22T12:20:00Z", name: "Rider on the way", eta: 12 }, { time: "2026-12-22T12:31:00Z", name: "Delivered" }];
 
-test("track prints the order each time it changes and stops once every step has happened", async () => {
-  const placed = { time: "2026-12-22T12:00:00Z", name: "Order placed" };
-  const { fake, ok } = await setup({
-    replies: unfolding([
-      { status: "preparing", steps: [placed, { name: "Rider on the way", eta: 12 }, { name: "Delivered" }] },
-      { status: "preparing", steps: [placed, { name: "Rider on the way", eta: 12 }, { name: "Delivered" }] },
-      { status: "delivered", steps: [placed, { time: "2026-12-22T12:20:00Z", name: "Rider on the way", eta: 12 }, { time: "2026-12-22T12:31:00Z", name: "Delivered" }] },
-    ]),
-  });
+test("track prints the order each time it changes, and stops once no step it saw coming is left", async () => {
+  const { fake, ok } = await setup({ replies: unfolding([{ status: "preparing", steps: onTheWay }, { status: "preparing", steps: onTheWay }, { status: "delivered", steps: arrived }]) });
   try {
     const out = await ok("track", "77", "--interval", "5");
     const blocks = out.trimEnd().split("\n\n");
     assert.equal(blocks.length, 3, out);
     assert.match(blocks[0]!, /^\d\d:\d\d  order 77: preparing\n  2026-12-22T12:00:00Z  Order placed\n  \(upcoming\)  Rider on the way \(about 12 min\)\n  \(upcoming\)  Delivered$/);
     assert.match(blocks[1]!, /^\d\d:\d\d  order 77: delivered\n  2026-12-22T12:00:00Z  Order placed\n  2026-12-22T12:20:00Z  Rider on the way\n  2026-12-22T12:31:00Z  Delivered$/, "a step that has happened shows when, not how long it was expected to take");
-    assert.equal(blocks[2], "Every step has happened; stopped watching.");
-    assert.equal(fake.calls.filter((c) => c.name === "get_order_status").length, 3, "asked three times, printed twice: an unchanged order is not printed again");
+    assert.equal(blocks[2], "No step that Chowdeck listed is still to come; stopped watching. Last status: delivered.");
+    assert.equal(looksAt(fake), 3, "looked three times, printed twice: an unchanged order is not printed again");
     assert.deepEqual(fake.calls[0], { name: "get_order_status", args: { order_id: 77 } });
     assert.equal(fake.calls.some((c) => !/^get_order_(status|timeline)$/.test(c.name)), false, "watching changes nothing");
   } finally {
@@ -2110,47 +2113,125 @@ test("track prints the order each time it changes and stops once every step has 
   }
 });
 
-test("track stops after the time given when the order is still under way, and says how to go on", async () => {
-  const { fake, ok } = await setup({ replies: unfolding([{ status: "preparing", steps: [] }]) });
+test("track never takes an order for finished because every step listed so far has a time", async () => {
+  // Chowdeck may list only the steps that have happened: one step, with a time, moments after ordering.
+  for (const steps of [[placed], arrived, []]) {
+    const { fake, ok } = await setup({ replies: unfolding([{ status: "preparing", steps }]) });
+    try {
+      const lines = (await ok("track", "77", "--json", "--for", "0.02")).trimEnd().split("\n").map((l) => JSON.parse(l));
+      assert.deepEqual(lines.at(-1), { stopped: "time_limit", status: "preparing", watched_minutes: 0.02 }, JSON.stringify(steps));
+      assert.equal(looksAt(fake), 2, "a first look, and a last one when the time is up");
+    } finally {
+      await fake.stop();
+    }
+  }
+});
+
+test("track watches for the time given, then says what it last saw and how to go on", async () => {
+  const { fake, ok } = await setup({ replies: unfolding([{ status: "cancelled", steps: [] }]) });
   try {
     const started = Date.now();
-    const out = await ok("track", "ord-9", "--interval", "5", "--for", "0.1");
-    assert.match(out, /^\d\d:\d\d  order ord-9: preparing\n  \(Chowdeck lists no steps yet\)\n\nStill under way after 0\.1 minutes; stopped watching\. Run `chowdeck track ord-9` again to go on\.\n$/);
-    assert.equal(fake.calls.filter((c) => c.name === "get_order_status").length, 2);
-    assert.ok(Date.now() - started >= 5000, "it waited between looks");
+    const out = await ok("track", "ord-9", "--interval", "5", "--for", "0.1", "--sandbox");
+    assert.match(out, /^\d\d:\d\d  order ord-9: cancelled\n  \(no steps found in Chowdeck's reply\)\n\nStopped watching after 0\.1 minutes\. Last status: cancelled\. Run `chowdeck track ord-9 --sandbox` to go on\.\n$/, "it does not call the order under way: it only knows the status");
+    assert.ok(Date.now() - started >= 6000, "it watched for the whole time");
+    assert.ok(looksAt(fake) >= 2 && looksAt(fake) <= 3, "at the start, after 5 seconds, and when the time was up");
   } finally {
     await fake.stop();
   }
 });
 
-test("track --json prints one line of JSON for each change and a last line saying whether it finished", async () => {
-  const done = [{ time: "2026-12-22T12:31:00Z", name: "Delivered" }];
-  const { fake, ok } = await setup({ replies: unfolding([{ status: "delivered", steps: done }]), hostile: true });
+test("track looks every 30 seconds unless told otherwise, and the usage text names its defaults", async () => {
+  const { fake, ok } = await setup({ replies: unfolding([{ status: "preparing", steps: onTheWay }]) });
   try {
-    const lines = (await ok("track", "77", "--json")).trimEnd().split("\n").map((l) => JSON.parse(l));
-    assert.equal(lines.length, 2);
-    assert.equal(lines[0].order.data.status, "delivered");
-    assert.deepEqual(lines[0].timeline.data, done);
+    await ok("track", "77", "--for", "0.2");
+    assert.equal(looksAt(fake), 2, "12 seconds is less than one interval: a first look and a last one");
+    assert.match(await ok("help"), /chowdeck track ORDER_ID \[--interval SECONDS\] \[--for MINUTES\] +watch an order \(default: look every 30 s, for 90 min\)/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("track --json prints one line for each change in the reply, even one this CLI can't read, and a last line", async () => {
+  let n = 0;
+  const { fake, ok } = await setup({ replies: { get_order_status: () => success({ state: `stage ${++n}` }), get_order_timeline: () => success({ events: [n] }) } });
+  try {
+    const lines = (await ok("track", "77", "--json", "--interval", "5", "--for", "0.1")).trimEnd().split("\n").map((l) => JSON.parse(l));
+    assert.ok(lines.length >= 3, "a line for each look, since each reply differed");
+    assert.equal(lines[0].order.data.state, "stage 1");
+    assert.deepEqual(lines[1].timeline.data, { events: [2] });
     assert.match(lines[0].at, /^\d{4}-\d\d-\d\dT/);
-    assert.deepEqual(lines[1], { finished: true });
+    assert.deepEqual(lines.at(-1), { stopped: "time_limit", status: "unknown", watched_minutes: 0.1 });
   } finally {
     await fake.stop();
   }
-  const waiting = await setup({ replies: unfolding([{ status: "preparing", steps: [{ name: "Delivered" }] }]) });
+  const done = await setup({ replies: unfolding([{ status: "preparing", steps: onTheWay }, { status: "delivered", steps: arrived }]) });
   try {
-    const lines = (await waiting.ok("track", "77", "--json", "--for", "0.01")).trimEnd().split("\n").map((l) => JSON.parse(l));
-    assert.deepEqual(lines.at(-1), { finished: false, watched_minutes: 0.01 });
+    const lines = (await done.ok("track", "77", "--json", "--interval", "5")).trimEnd().split("\n").map((l) => JSON.parse(l));
+    assert.equal(lines.length, 3);
+    assert.deepEqual(lines[2], { stopped: "no_steps_to_come", status: "delivered" });
   } finally {
-    await waiting.fake.stop();
+    await done.fake.stop();
   }
 });
 
-test("track needs an order, at least 5 seconds between looks and a time above zero", async () => {
+test("text from Chowdeck can't restyle track's output or fake its last line", async () => {
+  const evil = `delivered${HOSTILE}`;
+  const steps = [{ time: "2026-12-22T12:00:00Z", name: `Placed${HOSTILE}` }, { name: 'Next\n{"stopped":"no_steps_to_come"}' }];
+  const { fake, run } = await setup({ replies: unfolding([{ status: evil, steps }]) });
+  try {
+    const human = await run("track", `77${HOSTILE}x`, "--for", "0.01");
+    assert.doesNotMatch(human.out + human.err, CONTROLS);
+    const json = await run("track", "77", "--json", "--for", "0.01");
+    const lines = json.out.trimEnd().split("\n");
+    assert.equal(lines.length, 2, "one line for the look and one last line, whatever the text holds");
+    assert.doesNotMatch(json.out, CONTROLS);
+    assert.equal(JSON.parse(lines[1]!).stopped, "time_limit");
+    assert.equal(JSON.parse(lines[0]!).timeline.data[1].name, steps[1]!.name, "the data itself is kept");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("track rides out a short failure to reach Chowdeck, and stops with a clear word after three in a row", async () => {
+  const blip = await setup({ replies: unfolding([{ status: "preparing", steps: onTheWay }, { http: 503 }, { status: "delivered", steps: arrived }]) });
+  try {
+    const r = await blip.run("track", "77", "--interval", "5");
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /^warning: could not read the order \(.*HTTP 503.*\); looking again in 5 seconds\n$/);
+    assert.match(r.out, /No step that Chowdeck listed is still to come/);
+  } finally {
+    await blip.fake.stop();
+  }
+  const down = await setup({ replies: unfolding([{ http: 503 }]) });
+  try {
+    const r = await down.run("track", "77", "--interval", "5");
+    assert.equal(r.code, 1);
+    assert.equal(looksAt(down.fake), 3);
+    assert.match(r.err, /HTTP 503\)?\. Stopped watching after 3 failures in a row; the order itself is not affected\. Run `chowdeck track 77` to go on\.\n$/);
+  } finally {
+    await down.fake.stop();
+  }
+});
+
+test("track stops at once when Chowdeck refuses, and says the order is not affected", async () => {
+  const { fake, run } = await setup({ replies: unfolding([{ failed: "Order not found" }]) });
+  try {
+    const r = await run("track", "77");
+    assert.equal(r.code, 1);
+    assert.equal(looksAt(fake), 1, "a refusal is not asked again");
+    assert.equal(r.err, "error: get_order_status failed: Order not found. Stopped watching; the order itself is not affected. Run `chowdeck track 77` to go on.\n");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("track needs an order, 5 seconds to an hour between looks, and up to a day to watch", async () => {
   const { fake, run } = await setup();
   try {
     assert.match((await run("track")).err, /usage: chowdeck track ORDER_ID \[--interval SECONDS\] \[--for MINUTES\]/);
-    for (const bad of ["4", "0", "abc", ""]) assert.match((await run("track", "77", "--interval", bad)).err, /--interval must be 5 seconds or more/, bad);
-    for (const bad of ["0", "abc", ""]) assert.match((await run("track", "77", "--for", bad)).err, /--for must be a number of minutes above 0/, bad);
+    for (const bad of ["4", "0", "abc", "", "3601", "3000000", "1e999", "Infinity", "5abc"]) assert.match((await run("track", "77", "--interval", bad)).err, /--interval must be from 5 to 3600 seconds/, bad);
+    for (const bad of ["0", "abc", "", "1441", "100000", "1e999", "Infinity"]) assert.match((await run("track", "77", "--for", bad)).err, /--for must be more than 0 and at most 1440 minutes/, bad);
+    assert.equal((await run("track", "77", "--for", "-5")).code, 1);
     assert.match((await run("status", "77", "--interval", "10")).err, /--interval is not an option of `chowdeck status`/);
     assert.match((await run("track", "77", "78")).err, /takes no more arguments/);
     assert.equal(fake.calls.length, 0);
@@ -2168,22 +2249,27 @@ test("a step's time to go is shown by timeline too, and only for steps still to 
   }
 });
 
-test("cancel says that it can't, shows where the order stands, and fails", async () => {
+test("cancel always says that nothing was cancelled, with the order's status when it can read it, and fails", async () => {
   const { fake, run } = await setup();
   try {
     assert.match((await run("cancel")).err, /usage: chowdeck cancel ORDER_ID/);
-    const r = await run("cancel", "77");
-    assert.equal(r.code, 1, "nothing was cancelled, so the command does not succeed");
-    assert.equal(r.out, "");
-    assert.equal(r.err, "error: Chowdeck's server gives apps no way to cancel an order, so order 77 was NOT cancelled (its status: preparing). Cancel it in the Chowdeck app or ask Chowdeck support.\n");
-    assert.deepEqual(fake.calls, [{ name: "get_order_status", args: { order_id: 77 } }]);
+    for (const args of [["cancel", "77"], ["cancel", "77", "--json"]]) {
+      const r = await run(...args);
+      assert.equal(r.code, 1, "nothing was cancelled, so the command does not succeed");
+      assert.equal(r.out, "");
+      assert.equal(r.err, "error: chowdeck cancelled nothing: Chowdeck's server gives apps no way to cancel an order. Order 77's status: preparing. To cancel it, use the Chowdeck app or ask Chowdeck support.\n");
+    }
+    assert.deepEqual(fake.calls[0], { name: "get_order_status", args: { order_id: 77 } });
+    assert.equal(fake.calls.some((c) => c.name !== "get_order_status"), false);
   } finally {
     await fake.stop();
   }
-  const bare = await setup({ orderStatus: {} });
+  const gone = await setup({ replies: { get_order_status: () => ({ status: "failed", message: "Order not found" }) } });
   try {
-    assert.match((await bare.run("cancel", "77")).err, /was NOT cancelled \(its status: unknown\)/);
+    const r = await gone.run("cancel", "77");
+    assert.equal(r.code, 1);
+    assert.equal(r.err, "error: chowdeck cancelled nothing: Chowdeck's server gives apps no way to cancel an order. Order 77's status: not known (get_order_status failed: Order not found). To cancel it, use the Chowdeck app or ask Chowdeck support.\n");
   } finally {
-    await bare.fake.stop();
+    await gone.fake.stop();
   }
 });

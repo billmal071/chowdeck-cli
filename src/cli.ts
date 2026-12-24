@@ -11,6 +11,9 @@ import { accessToken, login, type Tokens } from "./oauth.js";
 import { installSkill, skillText } from "./skill.js";
 import { Store, type Cart, type PendingCheckout, type Settings } from "./store.js";
 
+/** How `track` watches when not told otherwise: seconds between looks, and minutes in all. */
+const TRACK = { every: 30, minutes: 90 };
+
 const usage = `chowdeck - order food on Chowdeck from the terminal
 
 Account
@@ -38,7 +41,7 @@ Cart and checkout
   chowdeck quote [--tip AMOUNT] [--promo CODE]...  syncs the cart and prepares a checkout (pays nothing)
   chowdeck order [--confirm]                       dry run, or place and pay for the quoted order
   chowdeck status ORDER_ID | timeline ORDER_ID | history
-  chowdeck track ORDER_ID [--interval SECONDS] [--for MINUTES]   watch an order until its last step (default: look every 30 s, for 90 min)
+  chowdeck track ORDER_ID [--interval SECONDS] [--for MINUTES]   watch an order (default: look every ${TRACK.every} s, for ${TRACK.minutes} min)
   chowdeck cancel ORDER_ID                         explains where to cancel: Chowdeck offers apps no way to do it
 
 Vouchers
@@ -352,38 +355,65 @@ async function main(argv: string[]): Promise<void> {
 
     case "track": {
       if (!pos[0]) throw new Error("usage: chowdeck track ORDER_ID [--interval SECONDS] [--for MINUTES]");
-      const every = v.interval === undefined ? 30 : Number(v.interval || NaN);
-      if (!(every >= 5)) throw new Error("--interval must be 5 seconds or more");
-      const minutes = v.for === undefined ? 90 : Number(v.for || NaN);
-      if (!(minutes > 0)) throw new Error("--for must be a number of minutes above 0");
+      // Limits on both: a wait too long for a timer becomes no wait at all, and the server would be flooded.
+      const every = v.interval === undefined ? TRACK.every : Number(v.interval || NaN);
+      if (!(every >= 5 && every <= 3600)) throw new Error("--interval must be from 5 to 3600 seconds");
+      const minutes = v.for === undefined ? TRACK.minutes : Number(v.for || NaN);
+      if (!(minutes > 0 && minutes <= 1440)) throw new Error("--for must be more than 0 and at most 1440 minutes");
+      const again = `Run \`chowdeck track ${clean(pos[0])}${v.sandbox ? " --sandbox" : ""}\` to go on.`;
       const until = Date.now() + minutes * 60_000;
       let shown = "";
+      let status = "unknown";
+      let sawComing = false;
+      let failures = 0;
       // Only reads: each look asks for the order's status and its timeline, and changes nothing.
       for (;;) {
-        const order = await api.call("get_order_status", { order_id: idArg(pos[0]) });
-        const timeline = await api.call("get_order_timeline", { order_id: idArg(pos[0]) });
-        const steps = stepsOf(timeline);
-        const view = [`order ${pos[0]}: ${statusOf(order)}`, ...(steps.length ? steps.map(stepLine) : ["  (Chowdeck lists no steps yet)"])].join("\n");
-        if (view !== shown) {
-          shown = view;
-          const at = new Date();
-          console.log(v.json ? safeJson({ at: at.toISOString(), order, timeline }, 0) : cleanLines(`${at.toTimeString().slice(0, 5)}  ${view}\n`));
+        try {
+          const order = await api.call("get_order_status", { order_id: idArg(pos[0]) });
+          const timeline = await api.call("get_order_timeline", { order_id: idArg(pos[0]) });
+          failures = 0;
+          status = statusOf(order);
+          const steps = stepsOf(timeline);
+          // With --json every change in the replies counts, since this CLI may not know every field.
+          const view = v.json ? safeJson({ order, timeline }, 0) : [`order ${clean(pos[0])}: ${status}`, ...(steps.length ? steps.map(stepLine) : ["  (no steps found in Chowdeck's reply)"])].join("\n");
+          if (view !== shown) {
+            shown = view;
+            const at = new Date();
+            console.log(v.json ? safeJson({ at: at.toISOString(), order, timeline }, 0) : cleanLines(`${at.toTimeString().slice(0, 5)}  ${view}\n`));
+          }
+          // A step with no time is still to come. Steps that all have times prove nothing by
+          // themselves (Chowdeck may list only what has happened), so stop only once steps that
+          // were seen coming have all happened.
+          const coming = steps.filter((s) => !stepTime(s)).length;
+          if (sawComing && coming === 0) {
+            return void console.log(v.json ? safeJson({ stopped: "no_steps_to_come", status }, 0) : `No step that Chowdeck listed is still to come; stopped watching. Last status: ${status}.`);
+          }
+          if (coming > 0) sawComing = true;
+        } catch (e) {
+          // A reply that never came may come next time; a refusal (not found, signed out, rate limited) will not.
+          failures += 1;
+          const message = (e as Error).message;
+          if ((e as ChowdeckError).uncertain !== true) throw new Error(`${message}. Stopped watching; the order itself is not affected. ${again}`);
+          if (failures === 3) throw new Error(`${message}. Stopped watching after 3 failures in a row; the order itself is not affected. ${again}`);
+          console.error(`warning: could not read the order (${clean(message)}); looking again in ${every} seconds`);
         }
-        // Chowdeck marks a step still to come by giving it no time; when none is left, the order is over.
-        const finished = steps.length > 0 && steps.every(stepTime);
-        if (finished || Date.now() + every * 1000 > until) {
-          if (v.json) return void console.log(safeJson(finished ? { finished } : { finished, watched_minutes: minutes }, 0));
-          return void console.log(finished ? "Every step has happened; stopped watching." : `Still under way after ${minutes} minutes; stopped watching. Run \`chowdeck track ${clean(pos[0])}\` again to go on.`);
+        const wait = Math.min(every * 1000, until - Date.now());
+        if (wait <= 0) {
+          return void console.log(v.json ? safeJson({ stopped: "time_limit", status, watched_minutes: minutes }, 0) : `Stopped watching after ${minutes} minutes. Last status: ${status}. ${again}`);
         }
-        await new Promise((r) => setTimeout(r, every * 1000));
+        await new Promise((r) => setTimeout(r, wait));
       }
     }
 
     case "cancel": {
       if (!pos[0]) throw new Error("usage: chowdeck cancel ORDER_ID");
-      const order = await api.call("get_order_status", { order_id: idArg(pos[0]) });
-      // Chowdeck's MCP server has no cancellation tool. Saying so as a failure keeps an agent from taking the order for cancelled.
-      throw new Error(`Chowdeck's server gives apps no way to cancel an order, so order ${pos[0]} was NOT cancelled (its status: ${statusOf(order)}). Cancel it in the Chowdeck app or ask Chowdeck support.`);
+      const status = await api.call("get_order_status", { order_id: idArg(pos[0]) }).then(
+        (order) => statusOf(order),
+        (e: Error) => `not known (${e.message})`,
+      );
+      // Chowdeck's MCP server has no cancellation tool. This is always an error, whatever the
+      // status and even if it could not be read, so that nothing takes the order for cancelled.
+      throw new Error(`chowdeck cancelled nothing: Chowdeck's server gives apps no way to cancel an order. Order ${clean(pos[0])}'s status: ${status}. To cancel it, use the Chowdeck app or ask Chowdeck support.`);
     }
 
     case "history": {
