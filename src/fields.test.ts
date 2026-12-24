@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { available, clean, cleanLines, expiryMs, get, groupOptions, groupRule, list, modifierGroups, name, packaging, pick, price, quoteTotal, safeJson, text } from "./fields.js";
+import { available, clean, cleanLines, expiryMs, get, groupOptions, idArg, groupRule, list, modifierGroups, name, packaging, pick, price, quoteTotal, safeJson, text } from "./fields.js";
 
 test("get follows a dotted path and stops at anything that isn't an object", () => {
   assert.equal(get({ a: { b: { c: 3 } } }, "a.b.c"), 3);
@@ -119,4 +119,14 @@ test("a field that says what is payable wins over a general total, wherever each
 test("an expiry that looks like a timestamp but names no real moment is unreadable", () => {
   assert.equal(expiryMs("2026-13-45T25:61Z"), null);
   assert.equal(expiryMs("2026-12-22T17:03Z"), Date.UTC(2026, 11, 22, 17, 3));
+});
+
+test("an id made only of digits is sent as a number, unless it is too long to be one exactly", () => {
+  assert.equal(idArg("77"), 77);
+  assert.equal(idArg("007"), 7);
+  assert.equal(idArg("ord-1"), "ord-1");
+  assert.equal(idArg("12a"), "12a");
+  assert.equal(idArg(""), "");
+  assert.equal(idArg("-5"), "-5");
+  assert.equal(idArg("9007199254740993"), "9007199254740993", "past the largest whole number a number can hold exactly");
 });

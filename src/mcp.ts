@@ -26,7 +26,7 @@ export class ChowdeckError extends Error {
 }
 
 /** True for a failure worth trying again later: no answer came, as opposed to a refusal. */
-export const isTransient = (e: unknown): boolean => e instanceof TypeError || (e instanceof ChowdeckError && e.transient); // fetch throws TypeError when the network is down
+export const isTransient = (e: unknown): boolean => e instanceof TypeError || (e as { transient?: unknown } | null)?.transient === true; // fetch throws TypeError when the network is down
 
 export interface ToolInfo {
   name: string;

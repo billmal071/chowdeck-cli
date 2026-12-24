@@ -2281,6 +2281,10 @@ test("track needs an order, 5 seconds to an hour between looks, and up to a day 
     assert.match((await run("status", "77", "--interval", "10")).err, /--interval is not an option of `chowdeck status`/);
     assert.match((await run("track", "77", "78")).err, /takes no more arguments/);
     assert.equal(fake.calls.length, 0);
+    // The largest values allowed are accepted: the watch starts, and here is refused by the server at once.
+    fake.opts.replies = { get_order_status: () => ({ status: "failed", message: "Order not found" }) };
+    assert.match((await run("track", "77", "--interval", "3600", "--for", "1440")).err, /Order not found\. Stopped watching/);
+    assert.match((await run("track", "77", "--interval", "5", "--for", "0.5")).err, /Order not found\. Stopped watching/);
   } finally {
     await fake.stop();
   }

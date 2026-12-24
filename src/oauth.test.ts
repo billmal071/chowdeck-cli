@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import type { Env } from "./env.js";
-import { McpClient, ChowdeckError } from "./mcp.js";
+import { McpClient, ChowdeckError, isTransient } from "./mcp.js";
 import { accessToken, authorizeUrl, browserCommand, checkClientDocument, discover, login, openBrowser, pkcePair, refreshTokens, sameUrl, scopesFor, secureUrl, type Tokens } from "./oauth.js";
 import { FakeChowdeck } from "./testing/fakeChowdeck.js";
 
@@ -374,5 +374,31 @@ test("sign-in says so when its callback port is already in use", async () => {
     assert.equal(opened, false, "no browser is opened for a sign-in that can't be answered");
   } finally {
     await new Promise((r) => taken.close(r));
+  }
+});
+
+test("a sign-in server that gives no answer is worth trying again; one that refuses the sign-in is not", async () => {
+  const base = { access_token: "a", refresh_token: "r", expires_at: 0, issued_at: Date.now(), client_id: "c", issuer: "i", resource: "r" };
+  const failure = async (token_endpoint: string): Promise<Error> => refreshTokens({ ...base, token_endpoint }).then(() => new Error("it did not fail"), (e: Error) => e);
+  const busy = createServer((_req, res) => void res.writeHead(503, { "Content-Type": "application/json" }).end("{}"));
+  await new Promise<void>((r) => busy.listen(0, "127.0.0.1", r));
+  const refused = createServer((_req, res) => void res.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "invalid_grant" })));
+  await new Promise<void>((r) => refused.listen(0, "127.0.0.1", r));
+  const url = (s: typeof busy) => `http://127.0.0.1:${(s.address() as AddressInfo).port}/token`;
+  try {
+    const unavailable = await failure(url(busy));
+    assert.match(unavailable.message, /token request failed \(HTTP 503\)/);
+    assert.equal(isTransient(unavailable), true);
+    const ended = await failure(url(refused));
+    assert.match(ended.message, /token request failed \(invalid_grant\)/);
+    assert.equal(isTransient(ended), false, "the sign-in has ended: asking again will not help");
+    const unreachable = await failure(`http://127.0.0.1:${await freePort()}/token`);
+    assert.match(unreachable.message, /no response from Chowdeck's sign-in server \(/);
+    assert.equal(isTransient(unreachable), true);
+    // None of these is a ChowdeckError, so `order --confirm` goes on treating each as an unknown outcome.
+    for (const e of [unavailable, ended, unreachable]) assert.equal(e instanceof ChowdeckError, false);
+  } finally {
+    busy.close();
+    refused.close();
   }
 });

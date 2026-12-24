@@ -118,17 +118,22 @@ export function authorizeUrl(
 }
 
 async function tokenRequest(tokenEndpoint: string, form: Record<string, string>): Promise<Record<string, unknown>> {
+  // `transient` marks a failure where no answer came, so that asking again later may work
+  // (see isTransient in mcp.ts). These stay plain Errors: to `order --confirm` a sign-in that
+  // could not be renewed is still an unknown outcome.
   const res = await fetch(tokenEndpoint, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
     body: new URLSearchParams(form).toString(),
     redirect: "error", // a redirect would carry the code or refresh token to another address
     signal: AbortSignal.timeout(30_000),
+  }).catch((e: Error) => {
+    throw Object.assign(new Error(`no response from Chowdeck's sign-in server (${e.message})`), { transient: true });
   });
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || typeof body.access_token !== "string") {
     const why = clean([body.error, body.error_description].filter(Boolean).map(String).join(": ")) || `HTTP ${res.status}`;
-    throw new Error(`token request failed (${why})`);
+    throw Object.assign(new Error(`token request failed (${why})`), { transient: res.status >= 500 });
   }
   return body;
 }
