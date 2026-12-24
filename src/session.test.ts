@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -203,4 +203,33 @@ test("with nothing saved there is nothing to load, describe or clear", async () 
   assert.equal(await s.describe(), "plain file readable only by your user account");
   await s.clear();
   assert.equal(k.value, "left-from-before", "a key is removed only along with the file it sealed");
+});
+
+test("the key is read from the keychain once for each Session, and a keychain that fails on logout does not stop it", async () => {
+  const d = dir();
+  const k = memoryKeychain();
+  await new Session(d, k).save(TOKENS);
+  let reads = 0;
+  const counting: Keychain = { ...k, get: async () => (reads++, k.value), remove: async () => Promise.reject(new Error("keychain is locked")) };
+  const s = new Session(d, counting);
+  assert.deepEqual(await s.load(), TOKENS);
+  assert.deepEqual(await s.load(), TOKENS);
+  assert.equal(reads, 1);
+  await s.clear();
+  assert.equal(await s.load(), null, "the file is gone even though its key could not be removed");
+});
+
+test("logout removes a sign-in file even when it can't be read", async () => {
+  const d = dir();
+  writeFileSync(join(d, "tokens.json"), "{not json");
+  const s = new Session(d, memoryKeychain());
+  await s.clear();
+  assert.equal(await s.load(), null);
+});
+
+test("a sign-in file that can't be read at all is an error, not a missing sign-in", async () => {
+  const d = dir();
+  mkdirSync(join(d, "tokens.json")); // a folder where the file should be
+  await assert.rejects(new Session(d, null).load(), /EISDIR/);
+  await assert.rejects(new Session(d, null).describe(), /EISDIR/);
 });

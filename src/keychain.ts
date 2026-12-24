@@ -14,7 +14,8 @@ export interface Keychain {
 }
 
 export interface RunResult {
-  code: number;
+  /** null when the tool was stopped by a signal. */
+  code: number | null;
   out: string;
   err: string;
 }
@@ -26,7 +27,8 @@ const SERVICE = "chowdeck-cli";
  * so a folder holding its own powershell.exe would otherwise have it run. */
 export const windowsTool = (...parts: string[]): string => win32.join(process.env.SystemRoot || "C:\\Windows", ...parts);
 
-const run: Run = (cmd, args, input = "") =>
+/** Runs a system tool, giving it `input` on stdin so a secret is never an argument. */
+export const run: Run = (cmd, args, input = "") =>
   new Promise((resolve, reject) => {
     // Long enough for the user to answer an unlock prompt.
     const child = spawn(cmd, args, { timeout: 60_000, windowsHide: true });
@@ -35,7 +37,7 @@ const run: Run = (cmd, args, input = "") =>
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code: code ?? -1, out, err }));
+    child.on("close", (code) => resolve({ code, out, err }));
     child.stdin.on("error", () => {}); // the tool may exit without reading
     child.stdin.end(input);
   });

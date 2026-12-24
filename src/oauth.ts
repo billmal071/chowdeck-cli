@@ -177,15 +177,17 @@ export async function refreshTokens(t: Tokens): Promise<Tokens> {
   return toTokens(body, base, t.refresh_token, t.scope);
 }
 
-/** The program that opens a URL in the user's browser. */
-export function browserCommand(platform: string = process.platform): string {
+/** The program that opens a URL in the user's browser: CHOWDECK_BROWSER if set, else the system's own. */
+export function browserCommand(platform: string = process.platform, chosen: string | undefined = process.env.CHOWDECK_BROWSER): string {
+  if (chosen) return chosen;
   return platform === "darwin" ? "open" : platform === "win32" ? windowsTool("explorer.exe") : "xdg-open";
 }
 
-function openBrowser(url: string): void {
+/** Starts the system's browser opener on `url`. `start` is replaced in tests, which must not open one. */
+export function openBrowser(url: string, start: typeof spawn = spawn): void {
   const cmd = browserCommand();
   try {
-    spawn(cmd, [url], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+    start(cmd, [url], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
   } catch {
     // The URL is printed as well, so a missing opener is not fatal.
   }
@@ -213,8 +215,9 @@ export async function checkClientDocument(clientId: string): Promise<void> {
 export async function login(
   env: Env,
   store: Store,
-  opts: { open?: (url: string) => void; timeoutMs?: number } = {},
+  opts: { open?: ((url: string) => void) | null; timeoutMs?: number } = {},
 ): Promise<Tokens> {
+  // `open: null` opens nothing: the address is printed for the user to open themselves.
   const { open = openBrowser, timeoutMs = 5 * 60_000 } = opts;
   await checkClientDocument(env.clientId);
   const { resource, meta } = await discover(env.mcpUrl);
@@ -230,7 +233,7 @@ export async function login(
       res.setHeader("Connection", "close"); // or a kept-alive connection would outlive this sign-in
       let u: URL;
       try {
-        u = new URL(req.url ?? "/", redirectUri);
+        u = new URL(req.url!, redirectUri); // a request always has one
       } catch {
         res.writeHead(400).end();
         return;
@@ -263,8 +266,8 @@ export async function login(
     }
     server.on("error", (e) => finish(new Error(`could not listen on ${redirectUri}: ${e.message}`)));
     server.listen(env.redirectPort, "127.0.0.1", () => {
-      console.error(`Opening Chowdeck sign-in (${env.name}). If no browser opens, visit:\n\n${url}\n`);
-      open(url);
+      console.error(open ? `Opening Chowdeck sign-in (${env.name}). If no browser opens, visit:\n\n${url}\n` : `Open this address in a browser to sign in to Chowdeck (${env.name}):\n\n${url}\n`);
+      open?.(url);
     });
   });
 

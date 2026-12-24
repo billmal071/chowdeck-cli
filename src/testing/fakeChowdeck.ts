@@ -15,7 +15,7 @@ export interface FakeOptions {
   /** prepare_checkout refuses because the wallet is empty. */
   emptyWallet?: boolean;
   /** How confirm_checkout behaves. */
-  confirm?: "ok" | "fail" | "hang" | "http500" | "textError" | "noResult" | "statusError" | "noOrderId";
+  confirm?: "ok" | "fail" | "hang" | "http500" | "textError" | "noResult" | "statusError" | "noOrderId" | "unauthorized";
   /** prepare_checkout and get_saved_addresses answer after this many milliseconds. */
   prepareDelayMs?: number;
   addressDelayMs?: number;
@@ -29,6 +29,12 @@ export interface FakeOptions {
   pageSize?: number;
   /** prepare_checkout answers without a checkout id, or with a fingerprint that is not one. */
   checkoutFault?: "noId" | "badFingerprint";
+  /** A tool's whole business payload, in place of the usual one; a tool not named, or answered with undefined, replies as usual. */
+  replies?: Record<string, (args: Record<string, unknown>) => Record<string, unknown> | undefined>;
+  /** The token reply names no scope. */
+  noScope?: boolean;
+  /** What tools/list names. */
+  tools?: Record<string, unknown>[];
   /** What search_vendors finds, in place of the one open restaurant. */
   vendors?: Record<string, unknown>[];
   /** What get_order_status answers with. */
@@ -163,7 +169,7 @@ export class FakeChowdeck {
       if (f.get("grant_type") === "authorization_code") {
         const hash = createHash("sha256").update(f.get("code_verifier") ?? "").digest("base64url");
         if (f.get("code") !== "code1" || hash !== this.challenge) return { status: 400, body: { error: "invalid_grant" } };
-        return { status: 200, body: { access_token: "at1", refresh_token: "rt1", expires_in: 3600, scope: "catalog:read cart:write" } };
+        return { status: 200, body: { access_token: "at1", refresh_token: "rt1", expires_in: 3600, ...(this.opts.noScope ? {} : { scope: "catalog:read cart:write" }) } };
       }
       if (f.get("grant_type") === "refresh_token") {
         if (f.get("refresh_token") !== this.refreshToken) return { status: 400, body: { error: "invalid_grant" } };
@@ -188,7 +194,7 @@ export class FakeChowdeck {
     }
     if (msg.method === "initialize" && this.opts.initDelayMs) await new Promise((r) => setTimeout(r, this.opts.initDelayMs));
     if (msg.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake" } });
-    if (msg.method === "tools/list") return reply({ tools: [{ name: "get_vendor_catalog" }, { name: "confirm_checkout" }] });
+    if (msg.method === "tools/list") return reply({ tools: this.opts.tools ?? [{ name: "get_vendor_catalog" }, { name: "confirm_checkout" }] });
     if (msg.method !== "tools/call") return { status: 200, body: { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "no such method" } } };
 
     const { name, arguments: args } = msg.params!;
@@ -197,6 +203,8 @@ export class FakeChowdeck {
     const bad = this.opts.hostile ? HOSTILE : "";
     const fail = (message: string) => reply({ isError: true, structuredContent: { status: "failed", message }, content: [{ type: "text", text: message }] });
 
+    const instead = this.opts.replies?.[name]?.(args);
+    if (instead) return reply({ isError: instead.status === "failed", structuredContent: instead, content: [] });
     switch (name) {
       case "get_saved_addresses":
         if (this.opts.addressDelayMs) await new Promise((r) => setTimeout(r, this.opts.addressDelayMs));
@@ -252,6 +260,7 @@ export class FakeChowdeck {
       }
       case "confirm_checkout": {
         if (this.opts.confirm === "hang") return "hang";
+        if (this.opts.confirm === "unauthorized") return { status: 401, body: { error: "invalid_token" } };
         if (this.opts.confirm === "http500") return { status: 500, body: { message: "oops" } };
         if (this.opts.confirm === "noResult") return { status: 200, body: { jsonrpc: "2.0", id: msg.id } };
         if (this.opts.confirm === "statusError") return reply({ structuredContent: { status: "error", message: "payment needs verification" }, content: [] });

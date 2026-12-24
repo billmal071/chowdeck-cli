@@ -51,3 +51,11 @@ test("shape.mjs skips a file it can't read without quoting it, and still prints 
   assert.match(r.stdout, /\(key not shown\): string/);
   assert.doesNotMatch(r.stdout, /2026-12-22/, "a key that is itself data is not printed");
 });
+
+test("shape.mjs marks a field that only some entries of a list have", () => {
+  const dir = mkdtempSync(join(tmpdir(), "chowdeck-shape-"));
+  writeFileSync(join(dir, "list.json"), JSON.stringify({ data: [{ id: 1, promo: "x" }, { id: 2 }] }));
+  const out = execFileSync(process.execPath, [script("shape.mjs"), join(dir, "list.json")], { encoding: "utf8" });
+  assert.match(out, /promo: string {2}\(not always there\)/);
+  assert.doesNotMatch(out, /id: number {2}\(not always there\)/);
+});

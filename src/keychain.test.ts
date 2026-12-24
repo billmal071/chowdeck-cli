@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { systemKeychain, windowsTool, type Run } from "./keychain.js";
+import { run, systemKeychain, windowsTool, type Run } from "./keychain.js";
 
 const dir = () => mkdtempSync(join(tmpdir(), "chowdeck-keychain-"));
 type Call = { cmd: string; args: string[]; input?: string };
@@ -126,4 +126,24 @@ test("a Windows tool is named by its full path under the system folder", () => {
     if (before === undefined) delete process.env.SystemRoot;
     else process.env.SystemRoot = before;
   }
+});
+
+test("a tool is given its input on stdin and its output, errors and exit code are returned", async () => {
+  const echo = "process.stdin.on('data', (d) => { process.stdout.write(String(d).toUpperCase()); process.stderr.write('warned'); process.exitCode = 3; });";
+  assert.deepEqual(await run(process.execPath, ["-e", echo], "the-key"), { code: 3, out: "THE-KEY", err: "warned" });
+  assert.deepEqual(await run(process.execPath, ["-e", "process.exit(0)"], "ignored"), { code: 0, out: "", err: "" }, "a tool that exits without reading is not an error");
+  assert.deepEqual(await run(process.execPath, ["-e", ""]), { code: 0, out: "", err: "" });
+  await assert.rejects(run(join(dir(), "no-such-tool"), []), /ENOENT/);
+});
+
+test("a tool that exits without reading a long input, or is stopped by a signal, is reported and does not hang", async () => {
+  const unread = await run(process.execPath, ["-e", "process.exit(4)"], "x".repeat(8_000_000));
+  assert.equal(unread.code, 4);
+  const stopped = await run(process.execPath, ["-e", "process.kill(process.pid, 'SIGKILL'); setTimeout(() => {}, 10000)"]);
+  assert.notEqual(stopped.code, 0, "not taken for success");
+  await keychainOn(async () => {
+    const killed: Run = async () => ({ code: null, out: "", err: "" });
+    await assert.rejects(systemKeychain("a", dir(), "darwin", killed)!.get(), /macOS Keychain failed \(exit null\)/);
+    await assert.rejects(systemKeychain("a", dir(), "linux", killed)!.set("k"), /secret-tool failed/);
+  });
 });

@@ -27,7 +27,7 @@ That puts `chowdeck` on your PATH. Keep the folder, because the command runs fro
 ## Set up once
 
 ```bash
-chowdeck login                    # opens Chowdeck's sign-in page in your browser
+chowdeck login                    # opens Chowdeck's sign-in page in your browser (--no-browser only prints the address)
 chowdeck address list             # your saved delivery addresses
 chowdeck address use ADDRESS_ID
 chowdeck config --max-spend 10000 # the most any one order can cost, in naira

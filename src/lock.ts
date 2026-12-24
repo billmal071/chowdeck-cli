@@ -45,8 +45,15 @@ async function removeAbandoned(file: string): Promise<void> {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     // Held for an instant, so an old one was left by a process that died holding it.
-    const age = Date.now() - (await stat(guard).then((s) => s.mtimeMs, () => Date.now()));
-    if (age > 10_000) await rm(guard, { force: true });
+    let made: number;
+    try {
+      made = (await stat(guard)).mtimeMs;
+      // Not counted for coverage: only a guard removed in the instant since it was found gets here.
+      /* node:coverage ignore next 4 */
+    } catch {
+      return; // gone already: look again on the next try
+    }
+    if (Date.now() - made > 10_000) await rm(guard, { force: true });
     return;
   }
   try {

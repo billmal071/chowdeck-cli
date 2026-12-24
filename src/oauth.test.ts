@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import type { Env } from "./env.js";
 import { McpClient, ChowdeckError } from "./mcp.js";
-import { accessToken, authorizeUrl, browserCommand, checkClientDocument, discover, login, pkcePair, refreshTokens, sameUrl, scopesFor, secureUrl, type Tokens } from "./oauth.js";
+import { accessToken, authorizeUrl, browserCommand, checkClientDocument, discover, login, openBrowser, pkcePair, refreshTokens, sameUrl, scopesFor, secureUrl, type Tokens } from "./oauth.js";
 import { FakeChowdeck } from "./testing/fakeChowdeck.js";
 
 process.env.CHOWDECK_KEYCHAIN = "off"; // never touch the real keychain
@@ -174,9 +174,9 @@ test("a sign-in response without the issuer is refused when the server says it s
 });
 
 test("on Windows the browser is opened by its full path, not by a name looked up in the current folder", () => {
-  assert.match(browserCommand("win32"), /^[A-Za-z]:\\.*\\explorer\.exe$/);
-  assert.equal(browserCommand("darwin"), "open");
-  assert.equal(browserCommand("linux"), "xdg-open");
+  assert.match(browserCommand("win32", undefined), /^[A-Za-z]:\\.*\\explorer\.exe$/);
+  assert.equal(browserCommand("darwin", undefined), "open");
+  assert.equal(browserCommand("linux", undefined), "xdg-open");
 });
 
 test("text from the sign-in response is escaped on the page shown in the browser", async () => {
@@ -306,4 +306,62 @@ test("a refusal or an empty answer from the sign-in page ends the sign-in with t
   await assert.rejects(login(callbackEnv(), store, { open: answer("error=server_error"), timeoutMs: 10_000 }), /Chowdeck returned server_error\.$/);
   await assert.rejects(login(callbackEnv(), store, { open: answer("x=1"), timeoutMs: 10_000 }), /No authorization code was returned/);
   await assert.rejects(login(callbackEnv(), store, { open: () => {}, timeoutMs: 300 }), /sign-in timed out/);
+});
+
+test("the browser is started with the address as its one argument, and a missing opener is not an error", () => {
+  const started: { cmd: string; args: readonly string[]; detached?: boolean }[] = [];
+  const handlers: Record<string, () => void> = {};
+  const child = { on: (event: string, fn: () => void) => ((handlers[event] = fn), child), unref: () => {} };
+  openBrowser("https://example.com/a?b=c&d=$(e)", ((cmd: string, args: readonly string[], o: { detached?: boolean }) => (started.push({ cmd, args, detached: o.detached }), child)) as never);
+  assert.deepEqual(started, [{ cmd: browserCommand(), args: ["https://example.com/a?b=c&d=$(e)"], detached: true }], "never through a shell");
+  handlers.error!(); // an opener that can't be started is ignored: the address is printed as well
+  assert.equal(browserCommand("linux", "/opt/my browser"), "/opt/my browser");
+  assert.equal(browserCommand("win32", "firefox"), "firefox");
+  assert.equal(browserCommand("linux", ""), "xdg-open", "an empty value is not a choice");
+  openBrowser("https://example.com/", (() => {
+    throw new Error("spawn ENOENT");
+  }) as never);
+});
+
+test("a renewal that fails for another reason is reported as it is, not as a sign-in that has ended", async () => {
+  const store = new Store("sandbox");
+  const t = (await store.session.load<Tokens>())!;
+  const down = await serve(() => ({}));
+  try {
+    await store.session.save({ ...t, token_endpoint: `${down.base}/oauth/token`, expires_at: Date.now() - 1000 });
+    await assert.rejects(accessToken(store, `${fake.base}/mcp`), /^Error: token request failed \(HTTP 404\)$/);
+  } finally {
+    down.stop();
+    await store.session.save(t);
+  }
+});
+
+/** A server that answers every request with the same body, whatever it is. */
+async function raw(body: string): Promise<{ base: string; stop: () => void }> {
+  const server = createServer((_req, res) => void res.writeHead(200, { "Content-Type": "text/html" }).end(body));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, stop: () => void server.close() };
+}
+
+test("a web page where a token or the client document should be is refused, not read as one", async () => {
+  const s = await raw("<html>Sign in to the hotel Wi-Fi</html>");
+  try {
+    const t: Tokens = { access_token: "a", refresh_token: "r", expires_at: 0, issued_at: Date.now(), client_id: "c", issuer: "i", resource: "r", token_endpoint: `${s.base}/token` };
+    await assert.rejects(refreshTokens(t), /token request failed \(HTTP 200\)/);
+    await assert.rejects(checkClientDocument(`${s.base}/client.json`), /names a different client_id \(none\)/);
+  } finally {
+    s.stop();
+  }
+});
+
+test("sign-in says so when its callback port is already in use", async () => {
+  const taken = createServer(() => {});
+  await new Promise<void>((r) => taken.listen(53998, "127.0.0.1", r));
+  try {
+    let opened = false;
+    await assert.rejects(login(callbackEnv(), new Store("production"), { open: () => void (opened = true), timeoutMs: 10_000 }), /could not listen on http:\/\/127\.0\.0\.1:53998\/callback: .*EADDRINUSE/);
+    assert.equal(opened, false, "no browser is opened for a sign-in that can't be answered");
+  } finally {
+    await new Promise((r) => taken.close(r));
+  }
 });

@@ -172,3 +172,11 @@ test("the cart's quantity of an item and its estimate count every line", () => {
   assert.equal(estimate(empty()), null);
   assert.deepEqual(wireItems(addLine(empty(), 501, { item_id: 1, quantity: 1, pack_reference: "A", modifiers: pick("9:91:2") })), [{ item_id: 1, type: "menu", quantity: 1, modifiers: [{ id: 91, menu_group_id: 9, quantity: 2 }], pack_reference: "A" }]);
 });
+
+test("a cart holds at most 100 lines, and adding to a line it already has is still allowed", () => {
+  let c = empty();
+  for (let n = 1; n <= 100; n++) c = addLine(c, 501, { item_id: n, quantity: 1 });
+  assert.equal(c.items.length, 100);
+  assert.throws(() => addLine(c, 501, { item_id: 101, quantity: 1 }), /at most 100 lines in a cart/);
+  assert.equal(addLine(c, 501, { item_id: 7, quantity: 2 }).items[6]!.quantity, 3);
+});

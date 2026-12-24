@@ -115,3 +115,8 @@ test("a field that says what is payable wins over a general total, wherever each
   assert.deepEqual(quoteTotal({ payable: 500, amounts: { total: 900 } }), { minor: 500, key: "payable" });
   assert.deepEqual(quoteTotal({ amounts: { payable: 500, total: 900 } }), { minor: 500, key: "amounts.payable" });
 });
+
+test("an expiry that looks like a timestamp but names no real moment is unreadable", () => {
+  assert.equal(expiryMs("2026-13-45T25:61Z"), null);
+  assert.equal(expiryMs("2026-12-22T17:03Z"), Date.UTC(2026, 11, 22, 17, 3));
+});
