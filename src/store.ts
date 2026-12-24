@@ -6,6 +6,7 @@ import { isAbsolute, join } from "node:path";
 import type { EnvName } from "./env.js";
 import { writePrivate } from "./files.js";
 import { withLock } from "./lock.js";
+import type { Reminders } from "./remind.js";
 import { Session } from "./session.js";
 
 // An empty variable counts as unset, and XDG_CONFIG_HOME must be absolute (as its specification
@@ -116,6 +117,15 @@ export class Store {
   async lockCheckout<T>(fn: () => Promise<T>): Promise<T> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
     return withLock(join(this.dir, "checkout.lock"), "another chowdeck command is still using the cart or checkout", fn);
+  }
+
+  /** Meal reminders and the day each was last dealt with. */
+  reminders(): Promise<Reminders> {
+    return this.read<Reminders>("reminders.json", { reminders: [], fired: {} });
+  }
+
+  saveReminders(r: Reminders): Promise<void> {
+    return this.write("reminders.json", r);
   }
 
   /** One quote at a time: each sends the cart to Chowdeck, then prices whatever cart is there. */

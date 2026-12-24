@@ -10,7 +10,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 | Area | Status |
 |---|---|
-| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (257 tests; every line, branch and function is run by a test, and `npm test` fails if one is not); see "Not yet tested" under Decisions |
+| CLI on Chowdeck's official MCP server (sign-in, addresses, search, menus, options, cart, vouchers, quote, order, status) | Built; tested against a local fake server (275 tests; every line, branch and function is run by a test, and `npm test` fails if one is not); see "Not yet tested" under Decisions |
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
@@ -19,6 +19,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 | Sandbox | Registration is disabled; Chowdeck must provision an account (asked for on 2026-12-22 if the user sent the request). Until then use production for browsing and quotes only, with `config --max-spend 1` |
 | Cancel orders | Not possible: the MCP server has no cancellation tool (22 tools listed on 2026-12-24, none cancels). `cancel` says so and fails |
 | Watch an order (`track`) | Built against guessed replies; needs a real order to check the field names |
+| Meal reminders (`remind`) | Built for Linux (systemd user timer, `notify-send`) and macOS (launch agent, `osascript`); not Windows. On Linux, tried on 2026-12-25: systemd accepts the unit files and `remind test` shows a notification; the timer itself has not been left running for a day. macOS is tested only through stand-in tools: nobody has run it on a Mac |
 | CI and releases | GitHub Actions: `ci.yml` runs typecheck and tests on Node 24 (Linux, macOS, Windows), fails below the coverage floors in `scripts/test.mjs`, and checks the npm package's contents. `release.yml` publishes to npm when a GitHub release is published, through npm trusted publishing (no token in the repo); it can't work until the package exists on npm and the trusted publisher is added there. Dependabot updates npm and Actions weekly |
 
 ## Key findings (2026-12-22)

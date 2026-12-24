@@ -67,6 +67,16 @@ Chowdeck's MCP server has no cancellation or refund tool. `cancel` reads the ord
 
 `track` only reads: every `--interval` seconds (30 by default, 5 to 3600) it calls `get_order_status` and `get_order_timeline`, prints the order when what it would print has changed (with `--json`, when the replies have), and stops after `--for` minutes (90 by default, a day at most) with a last look. It makes no judgement of its own about whether the order is over: no real timeline has been seen, and every rule tried on guessed replies could end a watch early. It reports the status in Chowdeck's word. A look that fails without a clear refusal (no answer, a server error, a sign-in that could not be renewed because its server did not answer, a reply that can't be read) is tried again at the next one, three times in a row at most; a refusal (not found, signed out, rate limited) stops it at once; if no look ever worked it ends with an error. A timeline that can't be read does not count as a failed look, since the status is still shown. The limits on `--interval` matter: a wait longer than a timer can hold would become no wait at all. The wait starts when a look ends, so slow replies stretch the time between looks, and `--for` can overrun by the time one look takes (two requests, 30 s each at most by default).
 
+## Reminders
+
+`remind` shows a desktop notification at a set time, unless the order log shows an order that day. It never searches, quotes or orders, and it calls nobody: the check reads `reminders.json` and `orders.jsonl` only. The notification's words are fixed; nothing from Chowdeck or the log is put in one.
+
+`remind set` saves the reminder and has the system run `chowdeck remind tick` (this program, by its full path) every five minutes: a systemd user timer on Linux, a launch agent on macOS. Everything else is decided in `src/remind.ts`: which reminders exist, on which days, and whether one is due. A reminder is due from its time until two hours after, so a computer that was asleep still reminds on waking, and at most once a day. It is marked as dealt with only after the notification was shown, so one that failed is tried at the next check. An order whose outcome is unknown counts as an order: a reminder there could lead to a second one. `remind off` with no reminder left removes the system's entry.
+
+Because the check is started by full path, moving the program or changing the Node version breaks it: run `remind set` again. Reminders are for production only.
+
+Windows has no built-in support yet. On any system, `CHOWDECK_SCHEDULER` and `CHOWDECK_NOTIFIER` name programs to use in place of the system's: the scheduler is called with `install COMMAND...` (run that command every five minutes), `remove`, or `installed` (exit 0 if it is); the notifier with the title and the text as its two arguments. Tests use these to stand in for the real tools.
+
 ## Configuration
 
 | Variable | Meaning |
@@ -79,4 +89,5 @@ Chowdeck's MCP server has no cancellation or refund tool. `cancel` reads the ord
 | `CHOWDECK_ACCESS_TOKEN` | use this token instead of the stored session |
 | `CHOWDECK_KEYCHAIN` | `off` stores the sign-in in a plain user-only file instead of using the system keychain |
 | `CHOWDECK_TIMEOUT_MS` | request timeout (default 30000) |
+| `CHOWDECK_SCHEDULER`, `CHOWDECK_NOTIFIER` | programs `remind` uses in place of the system's scheduler and notifier; see Reminders |
 | `CHOWDECK_BROWSER` | the program `login` starts with the sign-in address as its one argument, in place of the system's opener. `login --no-browser` starts none and only prints the address |

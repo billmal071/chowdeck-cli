@@ -2329,3 +2329,136 @@ test("cancel always says that nothing was cancelled, with the order's status whe
     await enveloped.fake.stop();
   }
 });
+
+// ---- remind ----
+
+/** Stand-ins for the system's scheduler and notifier: node, made to write down what it is started with. */
+function standInTools() {
+  const dir = mkdtempSync(join(tmpdir(), "chowdeck-standin-"));
+  const log = join(dir, "calls.jsonl");
+  const script = join(dir, "record.cjs");
+  // NODE_OPTIONS reaches the CLI too, so the script acts only when it is started as one of the tools.
+  writeFileSync(
+    script,
+    `const a = process.argv.slice(1); const k = require("node:path").basename(a[0] || "");
+if (["install", "remove", "installed", "Time to eat"].includes(k)) { require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify([k, ...a.slice(1)]) + "\\n"); process.exit(0); }`,
+  );
+  const calls = (): string[][] => (existsSync(log) ? readFileSync(log, "utf8").trimEnd().split("\n").map((l) => JSON.parse(l)) : []);
+  return { calls, env: { CHOWDECK_SCHEDULER: process.execPath, CHOWDECK_NOTIFIER: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(script)}` } };
+}
+const clock = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+
+test("remind set has the system run the check, and list and off show and remove reminders", async () => {
+  const { fake, runWith, home } = await setup();
+  const tools = standInTools();
+  const go = async (...args: string[]) => {
+    const r = await runWith(tools.env, ...args);
+    assert.equal(r.code, 0, `chowdeck ${args.join(" ")} failed: ${r.err}`);
+    return r.out;
+  };
+  try {
+    assert.equal(await go("remind"), "no reminders; add one with `chowdeck remind set 13:00 --days weekdays`\n");
+    const set = await go("remind", "set", "13:00", "--days", "weekdays");
+    assert.match(set, /^reminding at 13:00 \(weekdays\), unless you have ordered that day\. It only shows a notification, and only while this computer is on\.\nSee one now with `chowdeck remind test`\.\n$/);
+    const [installed] = tools.calls();
+    assert.equal(installed![0], "install");
+    assert.equal(installed![2], CLI, "the check is this very program, by its full path");
+    assert.deepEqual(installed!.slice(3), ["remind", "tick"]);
+    assert.match(installed![1]!, /node/);
+
+    await go("remind", "set", "8:30");
+    assert.equal(await go("remind", "list"), "  08:30  daily\n  13:00  weekdays\n");
+    await go("remind", "set", "13:00", "--days", "mon,wed");
+    assert.equal(await go("remind", "list"), "  08:30  daily\n  13:00  mon,wed\n", "setting a time again replaces it");
+    assert.deepEqual(JSON.parse(await go("remind", "list", "--json")), [{ time: "08:30", days: [0, 1, 2, 3, 4, 5, 6] }, { time: "13:00", days: [1, 3] }]);
+
+    assert.equal(await go("remind", "off", "13:00"), "removed; still reminding at 08:30\n");
+    assert.equal(tools.calls().some((c) => c[0] === "remove"), false, "the check stays while a reminder is left");
+    assert.equal(await go("remind", "off"), "reminders are off\n");
+    assert.deepEqual(tools.calls().at(-1), ["remove"]);
+    assert.deepEqual(state(home, "reminders.json").reminders, []);
+    assert.equal(fake.calls.length, 0, "reminders never talk to Chowdeck");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("the check shows a notification once when a reminder is due, and none if an order was placed today", async () => {
+  const { fake, runWith, home } = await setup();
+  const tools = standInTools();
+  const go = async (...args: string[]) => {
+    const r = await runWith(tools.env, ...args);
+    assert.equal(r.code, 0, `chowdeck ${args.join(" ")} failed: ${r.err}`);
+    return r.out;
+  };
+  const notified = () => tools.calls().filter((c) => c[0] === "Time to eat");
+  try {
+    assert.equal(await go("remind", "tick"), "no reminder is due\n");
+    const now = clock(new Date());
+    await go("remind", "set", clock(new Date(Date.now() + 3 * 3_600_000))); // three hours from now
+    assert.deepEqual(JSON.parse(await go("remind", "tick", "--json")), { due: null });
+    await go("remind", "set", now);
+    assert.equal(await go("remind", "tick"), `${now}: reminded\n`);
+    assert.deepEqual(notified(), [["Time to eat", 'You have not ordered today. Find something with: chowdeck search "jollof"']]);
+    assert.equal(await go("remind", "tick"), "no reminder is due\n", "once a day");
+    assert.equal(notified().length, 1);
+
+    // Setting it again allows it today once more; this time an order was placed today.
+    await go("remind", "set", now);
+    appendFileSync(join(home, "production", "orders.jsonl"), `\n${JSON.stringify({ at: new Date().toISOString(), event: "confirmed", order_id: 7 })}\n`);
+    assert.deepEqual(JSON.parse(await go("remind", "tick", "--json")), { due: now, notified: false });
+    await go("remind", "set", now);
+    assert.equal(await go("remind", "tick"), `${now}: you have ordered today, so no reminder\n`);
+    assert.equal(notified().length, 1, "no second notification");
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("remind test shows a notification now, and a notifier that fails is an error that leaves the reminder to be tried again", async () => {
+  const { fake, runWith, home } = await setup();
+  const tools = standInTools();
+  try {
+    const shown = await runWith(tools.env, "remind", "test");
+    assert.equal(shown.out, "a notification was shown\n");
+    assert.deepEqual(tools.calls(), [["Time to eat", "This is a test: chowdeck reminders work on this computer."]]);
+
+    await runWith(tools.env, "remind", "set", clock(new Date()));
+    // A notifier that can't be started: node, asked to run a file that does not exist.
+    const broken = { ...tools.env, NODE_OPTIONS: "" };
+    const failed = await runWith(broken, "remind", "tick");
+    assert.equal(failed.code, 1);
+    assert.match(failed.err, /^error: could not show the notification \(/);
+    assert.deepEqual(state(home, "reminders.json").fired, {}, "not marked as dealt with");
+    assert.match((await runWith(tools.env, "remind", "tick")).out, /: reminded\n$/, "so the next check shows it");
+    assert.match((await runWith(broken, "remind", "test")).err, /could not show the notification/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a schedule that can't be installed leaves no reminder behind, and remind refuses what it can't read", async () => {
+  const { fake, runWith, run } = await setup();
+  const tools = standInTools();
+  try {
+    const failed = await runWith({ ...tools.env, NODE_OPTIONS: "" }, "remind", "set", "13:00");
+    assert.equal(failed.code, 1);
+    assert.match(failed.err, /^error: could not start the reminder schedule \(/);
+    assert.equal((await runWith(tools.env, "remind", "list")).out, "no reminders; add one with `chowdeck remind set 13:00 --days weekdays`\n");
+
+    const usage = /usage: chowdeck remind set TIME \[--days DAYS\] \| list \| off \[TIME\] \| test/;
+    assert.match((await runWith(tools.env, "remind", "set")).err, usage);
+    assert.match((await runWith(tools.env, "remind", "snooze")).err, usage);
+    assert.match((await runWith(tools.env, "remind", "set", "25:00")).err, /TIME must be HH:MM on the 24-hour clock, as in 13:00/);
+    assert.match((await runWith(tools.env, "remind", "off", "noon")).err, /TIME must be HH:MM/);
+    assert.match((await runWith(tools.env, "remind", "set", "13:00", "--days", "someday")).err, /--days must be daily, weekdays, weekends/);
+    assert.match((await runWith(tools.env, "remind", "set", "13:00", "--sandbox")).err, /reminders are for real orders; run `chowdeck remind` without --sandbox/);
+    assert.match((await run("menu", "501", "--days", "daily")).err, /--days is not an option of `chowdeck menu`/);
+    assert.match((await runWith(tools.env, "remind", "set", "13:00", "14:00")).err, /takes no more arguments/);
+    assert.deepEqual(tools.calls(), [], "none of those reached the scheduler or the notifier");
+    assert.match(await (await run("help")).out, /chowdeck remind set TIME \[--days daily\|weekdays\|weekends\|mon-fri\|mon,wed,fri\]/);
+  } finally {
+    await fake.stop();
+  }
+});
