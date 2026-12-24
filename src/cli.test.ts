@@ -1363,3 +1363,253 @@ for (const checkoutFault of ["noId", "badFingerprint"] as const) {
     }
   });
 }
+
+test("search shows whether each vendor is open, and passes the vendor type on", async () => {
+  const { fake, ok } = await setup({
+    vendors: [
+      { id: 1, name: "Night Owl", is_open: false, opening_time_text: "Opens 9pm", currency: "GHS", delivery_price: 1500 },
+      { id: 2, name: "Shut Shop", is_open: false },
+      { id: 3, name: "Rained Off", is_open: true, is_temporarily_unavailable: true },
+      { id: 4, name: "Mystery" },
+      { id: 5, name: "Free Ride", is_open: true, delivery_price: 0, minimum_order_amount: 0, minimum_delivery_time: 10 },
+    ],
+  });
+  try {
+    await ok("address", "use", "11");
+    const out = await ok("search", "food", "--type", "pharmacy");
+    assert.equal(fake.calls.at(-1)?.args.vendor_type, "pharmacy");
+    assert.match(out, /1  Night Owl  closed \(Opens 9pm\)\n    delivery GH₵15(\.00)?\n/);
+    assert.match(out, /2  Shut Shop  closed\n/);
+    assert.match(out, /3  Rained Off  unavailable\n/, "unavailable wins over open");
+    assert.match(out, /4  Mystery\n/, "nothing is claimed about a vendor that does not say");
+    assert.match(out, /5  Free Ride  open\n    delivery ₦0(\.00)?\n$/, "free delivery is shown; no minimum order and half a time range are not");
+    await ok("search", "food");
+    assert.equal("vendor_type" in fake.calls.at(-1)!.args, false);
+  } finally {
+    await fake.stop();
+  }
+  const none = await setup({ vendors: [] });
+  try {
+    await none.ok("address", "use", "11");
+    assert.match(await none.ok("search", "nothing"), /^no results\n$/);
+  } finally {
+    await none.fake.stop();
+  }
+});
+
+test("menu passes the category and page on, says when there is more, and refuses a page that is not a number", async () => {
+  const { fake, run, ok } = await setup({ pageSize: 2 });
+  try {
+    const first = await ok("menu", "501", "--category", "7");
+    assert.deepEqual(fake.calls.at(-1)?.args, { vendor_id: 501, per_page: 50, menu_category_id: 7 });
+    assert.match(first, /\(more items: use --page\)/);
+    const last = await ok("menu", "501", "--page", "3");
+    assert.equal(fake.calls.at(-1)?.args.page, 3);
+    assert.match(last, /305  Birthday cake/);
+    assert.doesNotMatch(last, /more items/);
+    const calls = fake.calls.length;
+    for (const page of ["0", "1.5", "two", "", "1e2", " 2"]) assert.match((await run("menu", "501", "--page", page)).err, /--page must be a whole number, 1 or more/, page);
+    assert.match((await run("menu", "501", "--page", "-1")).err, /^error: /, "a negative page never reaches Chowdeck either");
+    assert.equal(fake.calls.length, calls, "nothing was asked of Chowdeck");
+  } finally {
+    await fake.stop();
+  }
+  const empty = await setup({ emptyCatalog: true });
+  try {
+    assert.match(await empty.ok("menu", "501"), /^no in-stock items\n$/);
+    assert.match((await empty.run("item", "501", "301")).err, /item 301 is not in vendor 501's in-stock catalog/);
+    assert.match((await empty.run("cart", "add", "501", "301")).err, /item 301 is not in vendor 501's in-stock catalog/);
+  } finally {
+    await empty.fake.stop();
+  }
+});
+
+test("item says when there is nothing to choose, and shows a discounted price", async () => {
+  const { fake, ok } = await setup();
+  try {
+    const water = await ok("item", "501", "302");
+    assert.match(water, /^302  Water  ₦500(\.00)?\nno option groups: add it as it is\n$/);
+    assert.match(await ok("item", "501", "303"), /^303  Meat pie  ₦900/, "the discounted price is the one charged");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("cart add accepts only a whole quantity from 1 to 50, and the cart shows what was added", async () => {
+  const { fake, run, ok } = await setup();
+  try {
+    assert.match(await ok("cart", "show"), /^the cart is empty\n$/);
+    for (const qty of ["0", "51", "1.5", "two", "1e9", ""]) {
+      const r = await run("cart", "add", "501", "302", qty);
+      assert.equal(r.code, 1, qty);
+      assert.match(r.err, /QTY must be 1 to 50/, qty);
+    }
+    assert.equal((await run("cart", "add", "501", "302", "-2")).code, 1);
+    assert.equal(fake.calls.length, 0, "a bad quantity is refused before the menu is read");
+    assert.match((await run("cart", "add", "501")).err, /usage: chowdeck cart add VENDOR_ID ITEM_ID/);
+    const added = await ok("cart", "add", "501", "302", "50");
+    assert.match(added, /added 50x Water\nvendor: 501\n  1\. 50x Water/);
+    assert.match((await run("cart", "add", "501", "302", "1")).err, /50/, "50 already in the cart is the most");
+    assert.match((await run("cart", "add", "777", "302")).err, /another vendor|not in vendor 777/);
+    for (const line of ["0", "2", "x", "1.5"]) assert.match((await run("cart", "remove", line)).err, /usage: chowdeck cart remove LINE/, line);
+    assert.match((await run("cart", "remove")).err, /usage: chowdeck cart remove LINE/);
+    assert.match(await ok("cart", "remove", "1"), /the cart is empty/);
+    assert.match((await run("cart", "sell")).err, /usage: chowdeck cart add \| show \| remove LINE \| clear \| note/);
+    assert.match((await run("quote")).err, /no delivery address|the cart is empty/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a pack name is kept with its line and sent to Chowdeck", async () => {
+  const { fake, ok, home } = await setup();
+  try {
+    await ok("address", "use", "11");
+    await ok("cart", "add", "501", "302", "1", "--pack", "Ada");
+    await ok("cart", "add", "501", "302", "2", "--pack", "Bola");
+    await ok("cart", "add", "501", "302", "1", "--pack", "Ada");
+    const items = state(home, "cart.json").items as { quantity: number; pack_reference?: string }[];
+    assert.deepEqual(items.map((i) => [i.pack_reference, i.quantity]), [["Ada", 2], ["Bola", 2]], "the same item in the same pack is one line");
+    await ok("quote");
+    const sent = fake.calls.find((c) => c.name === "create_cart")!.args.items as { pack_reference?: string; quantity: number }[];
+    assert.deepEqual(sent.map((i) => [i.pack_reference, i.quantity]), [["Ada", 2], ["Bola", 2]]);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("cart notes are kept one at a time, and a change to them drops the quote", async () => {
+  const { fake, run, ok, home } = await filledCart();
+  try {
+    assert.match(await ok("cart", "note", "--vendor", "No pepper"), /notes saved\nvendor: No pepper\ndelivery: \n/);
+    await ok("quote");
+    assert.match(await ok("cart", "note", "--delivery", "Gate 2"), /vendor: No pepper\ndelivery: Gate 2/);
+    assert.match((await run("order", "--confirm")).err, /no prepared checkout/, "the quote was for the old notes");
+    assert.equal(state(home, "cart.json").vendor_note, "No pepper");
+    await ok("quote");
+    const sent = fake.calls.filter((c) => c.name === "update_cart").at(-1)!.args;
+    assert.equal(sent.customer_vendor_note, "No pepper");
+    assert.equal(sent.customer_delivery_note, "Gate 2");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("status shows a delivery PIN when there is one, and says so when the status or payment is not known", async () => {
+  const pinned = await setup({ orderStatus: { order_status: "delivered", amount: 120000, currency: "GHS", delivery_pin: "4821" }, paymentStatusFails: true });
+  try {
+    const out = await pinned.ok("status", "77");
+    assert.match(out, /^order 77: delivered\ntotal: GH₵1,200(\.00)?\ndelivery PIN: 4821\npayment: get_checkout_status failed: No checkout for this order\n$/);
+    assert.equal(pinned.fake.calls[0]?.args.order_id, 77, "a numeric id is sent as a number");
+    const json = JSON.parse(await pinned.ok("status", "77", "--json"));
+    assert.match(json.payment.error, /No checkout for this order/);
+  } finally {
+    await pinned.fake.stop();
+  }
+  const bare = await setup({ orderStatus: { total: "a lot" } });
+  try {
+    assert.match(await bare.ok("status", "ord-9"), /^order ord-9: unknown status\npayment: paid\n$/, "a total that is not a number is not shown as money");
+  } finally {
+    await bare.fake.stop();
+  }
+});
+
+test("pay options asks about the quoted total, else the cart's estimate, else the amount given", async () => {
+  const { fake, run, ok } = await setup({ paymentOptions: [{ type: "wallet", pretty_name: "Chowdeck wallet" }, { method: "card", id: "pm_9", masked_label: "Visa ending 4242" }] });
+  try {
+    const amount = () => fake.calls.filter((c) => c.name === "get_payment_options").at(-1)!.args.amount;
+    assert.match((await run("pay", "options")).err, /add something to the cart first, or pass --amount/);
+    const listed = await ok("pay", "options", "--amount", "2500");
+    assert.equal(amount(), 250000);
+    assert.match(listed, /wallet    Chowdeck wallet\n  card  pm_9  Visa ending 4242\nchoose with:/);
+    for (const bad of ["", "abc", "-5"]) assert.match((await run("pay", "options", "--amount", bad)).err, /--amount|usage/, bad);
+
+    await ok("address", "use", "11");
+    await ok("cart", "add", "501", "302", "2");
+    await ok("pay", "options");
+    assert.equal(amount(), 100000, "two waters, before fees");
+    await ok("quote");
+    await ok("pay", "options");
+    assert.notEqual(amount(), 100000, "the quoted total, with fees");
+    assert.match((await run("pay", "sell")).err, /usage: chowdeck pay options/);
+  } finally {
+    await fake.stop();
+  }
+  const none = await setup({ paymentOptions: [] });
+  try {
+    assert.match(await none.ok("pay", "options", "--amount", "100"), /"status": "success"/, "with nothing to list, the reply is shown as it came");
+  } finally {
+    await none.fake.stop();
+  }
+});
+
+test("order says what happened to the last checkout: already ordered, or failed", async () => {
+  const placed = await filledCart();
+  try {
+    await placed.ok("quote");
+    await placed.ok("order", "--confirm");
+    assert.match((await placed.run("order", "--confirm")).err, /this checkout was already ordered \(order ord-1\)/);
+    assert.match((await placed.run("order")).err, /already ordered/);
+    assert.equal(confirms(placed.fake), 1);
+  } finally {
+    await placed.fake.stop();
+  }
+  const noId = await filledCart({ confirm: "noOrderId" });
+  try {
+    await noId.ok("quote");
+    assert.match(await noId.ok("order", "--confirm"), /no recognisable order id; the full reply is in `chowdeck history --json`/);
+    assert.match((await noId.run("order", "--confirm")).err, /already ordered \(order id unknown\)/);
+    assert.equal(confirms(noId.fake), 1);
+  } finally {
+    await noId.fake.stop();
+  }
+  const declined = await filledCart({ confirm: "fail" });
+  try {
+    await declined.ok("quote");
+    await declined.run("order", "--confirm");
+    const again = await declined.run("order", "--confirm");
+    assert.match(again.err, /the last confirmation failed \(confirm_checkout failed: Payment declined\); run `chowdeck quote` again/);
+    assert.equal(confirms(declined.fake), 1, "a failed checkout is not sent again");
+  } finally {
+    await declined.fake.stop();
+  }
+});
+
+test("a cart reply with no cart id is refused before anything is priced", async () => {
+  const { fake, run } = await filledCart({ cartReply: (items) => ({ items }) });
+  try {
+    assert.match((await run("quote")).err, /cart reply has no recognisable cart id; rerun with --json and report it/);
+    assert.equal(fake.calls.some((c) => c.name === "prepare_checkout"), false);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("whoami --json and history show what is recorded, without the tokens", async () => {
+  const { fake, ok, home } = await filledCart();
+  try {
+    await ok("quote");
+    await ok("order", "--confirm");
+    const history = await ok("history");
+    assert.match(history, /confirm_attempt  ₦[\d,.]+\n.*confirmed  order ord-1  ₦[\d,.]+/);
+    const log = join(home, "production", "orders.jsonl");
+    appendFileSync(log, "not json\n[1]\n");
+    assert.match(await ok("history"), /\(2 damaged lines in the log could not be read\)/);
+    const who = JSON.parse(await ok("whoami", "--json"));
+    assert.equal(who.environment, "production");
+    assert.doesNotMatch(JSON.stringify(who), /at1/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("skill install takes a project or a folder, not both, and no other word", async () => {
+  const { fake, run } = await setup();
+  try {
+    assert.match((await run("skill", "install", "--project", "--dir", "x")).err, /usage: chowdeck skill \[install \[--project \| --dir PATH\]\]/);
+    assert.match((await run("skill", "remove")).err, /usage: chowdeck skill/);
+    assert.equal(fake.calls.length, 0);
+  } finally {
+    await fake.stop();
+  }
+});

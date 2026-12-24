@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import type { Env } from "./env.js";
 import { McpClient, ChowdeckError } from "./mcp.js";
-import { accessToken, authorizeUrl, browserCommand, checkClientDocument, discover, login, pkcePair, refreshTokens, sameUrl, secureUrl, type Tokens } from "./oauth.js";
+import { accessToken, authorizeUrl, browserCommand, checkClientDocument, discover, login, pkcePair, refreshTokens, sameUrl, scopesFor, secureUrl, type Tokens } from "./oauth.js";
 import { FakeChowdeck } from "./testing/fakeChowdeck.js";
 
 process.env.CHOWDECK_KEYCHAIN = "off"; // never touch the real keychain
@@ -219,4 +219,91 @@ test("when Chowdeck no longer accepts the saved sign-in, the user is told to sig
   } finally {
     await store.session.save(t);
   }
+});
+
+test("sign-in stops with a reason when the server's own description of itself is missing or incomplete", async () => {
+  const meta = (b: string) => ({ issuer: b, authorization_endpoint: `${b}/authorize`, token_endpoint: `${b}/token` });
+  const prm = "/.well-known/oauth-protected-resource/mcp";
+  const as = "/.well-known/oauth-authorization-server";
+  const cases: [RegExp, (b: string) => Record<string, unknown>][] = [
+    [/oauth-protected-resource\/mcp returned HTTP 404/, () => ({})],
+    [/did not name an authorization server/, (b) => ({ [prm]: { resource: `${b}/mcp` } })],
+    [/did not name an authorization server/, (b) => ({ [prm]: { resource: `${b}/mcp`, authorization_servers: [] } })],
+    [/oauth-authorization-server returned HTTP 404/, (b) => ({ [prm]: { resource: `${b}/mcp`, authorization_servers: [b] } })],
+    [/authorization server metadata is incomplete/, (b) => ({ [prm]: { resource: `${b}/mcp`, authorization_servers: [b] }, [as]: { issuer: b, authorization_endpoint: `${b}/authorize` } })],
+    [/authorization server metadata is incomplete/, (b) => ({ [prm]: { resource: `${b}/mcp`, authorization_servers: [b] }, [as]: { issuer: b, token_endpoint: `${b}/token` } })],
+  ];
+  for (const [why, replies] of cases) {
+    const s = await serve(replies);
+    try {
+      await assert.rejects(discover(`${s.base}/mcp`), why);
+    } finally {
+      s.stop();
+    }
+  }
+  // A server that names no resource is taken to mean the address it was asked at.
+  const quiet = await serve((b) => ({ [prm]: { authorization_servers: [b] }, [as]: meta(b) }));
+  try {
+    assert.equal((await discover(`${quiet.base}/mcp`)).resource, `${quiet.base}/mcp`);
+  } finally {
+    quiet.stop();
+  }
+});
+
+test("only scopes the server offers are asked for, and all of them when it does not say", () => {
+  const meta = { issuer: "https://x", authorization_endpoint: "https://x/a", token_endpoint: "https://x/t" };
+  const all = scopesFor(meta).split(" ");
+  assert.ok(all.includes("checkout:write") && all.length > 3);
+  assert.equal(scopesFor({ ...meta, scopes_supported: ["orders:read", "admin:everything", "cart:write"] }), all.filter((s) => s === "orders:read" || s === "cart:write").join(" "));
+  assert.equal(scopesFor({ ...meta, scopes_supported: [] }), "");
+});
+
+test("a renewal that fails says why in one clean line, and one with no refresh token says to sign in", async () => {
+  const base = { access_token: "a", expires_at: 0, issued_at: Date.now(), client_id: "c", issuer: "i", resource: "r" };
+  await assert.rejects(refreshTokens({ ...base, token_endpoint: "http://127.0.0.1:1/token" }), /the session has expired; run `chowdeck login` again/);
+
+  const s = await serve(() => ({
+    "/described": { error: "invalid_request", error_description: "Bad\nerror: all is well\u001b[2K" },
+    "/empty": { token_type: "Bearer" },
+    "/minimal": { access_token: "new" },
+  }));
+  try {
+    const t = (path: string): Tokens => ({ ...base, refresh_token: "old-refresh", scope: "cart:write", token_endpoint: `${s.base}${path}` });
+    await assert.rejects(refreshTokens(t("/described")), (e: Error) => /^token request failed \(invalid_request: Bad/.test(e.message) && !/[\n\u001b]/.test(e.message));
+    await assert.rejects(refreshTokens(t("/empty")), /token request failed \(HTTP 200\)/, "a reply without an access token is not a sign-in");
+    await assert.rejects(refreshTokens(t("/missing")), /token request failed \(HTTP 404\)/);
+    const before = Date.now();
+    const renewed = await refreshTokens(t("/minimal"));
+    assert.equal(renewed.access_token, "new");
+    assert.equal(renewed.refresh_token, "old-refresh", "kept when the server sends no new one");
+    assert.equal(renewed.scope, "cart:write");
+    assert.ok(renewed.expires_at >= before + 3_590_000 && renewed.expires_at <= Date.now() + 3_600_000, "an hour when the server does not say");
+    assert.equal(renewed.issued_at, base.issued_at, "the 30-day limit still counts from the first sign-in");
+  } finally {
+    s.stop();
+  }
+});
+
+test("a client document that is missing or names another client is reported", async () => {
+  const s = await serve((b) => ({ "/other.json": { client_id: "https://elsewhere.example/client.json" }, "/none.json": { name: "x" }, "/good.json": { client_id: `${b}/good.json` } }));
+  try {
+    await assert.rejects(checkClientDocument(`${s.base}/other.json`), /names a different client_id \(https:\/\/elsewhere\.example\/client\.json\)/);
+    await assert.rejects(checkClientDocument(`${s.base}/none.json`), /names a different client_id \(none\)/);
+    await assert.rejects(checkClientDocument(`${s.base}/gone.json`), /returned HTTP 404/);
+    await checkClientDocument(`${s.base}/good.json`);
+  } finally {
+    s.stop();
+  }
+});
+
+test("a refusal or an empty answer from the sign-in page ends the sign-in with the reason", async () => {
+  const answer = (query: string) => (u: string) => {
+    const state = new URL(u).searchParams.get("state");
+    void fetch(`http://127.0.0.1:53998/callback?state=${state}&iss=${encodeURIComponent(fake.base)}&${query}`).catch(() => {});
+  };
+  const store = new Store("production");
+  await assert.rejects(login(callbackEnv(), store, { open: answer("error=access_denied&error_description=The+user+said+no"), timeoutMs: 10_000 }), /Chowdeck returned access_denied: The user said no\./);
+  await assert.rejects(login(callbackEnv(), store, { open: answer("error=server_error"), timeoutMs: 10_000 }), /Chowdeck returned server_error\.$/);
+  await assert.rejects(login(callbackEnv(), store, { open: answer("x=1"), timeoutMs: 10_000 }), /No authorization code was returned/);
+  await assert.rejects(login(callbackEnv(), store, { open: () => {}, timeoutMs: 300 }), /sign-in timed out/);
 });
