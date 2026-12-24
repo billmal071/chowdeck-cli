@@ -233,3 +233,16 @@ test("a sign-in file that can't be read at all is an error, not a missing sign-i
   await assert.rejects(new Session(d, null).load(), /EISDIR/);
   await assert.rejects(new Session(d, null).describe(), /EISDIR/);
 });
+
+test("the reason a sign-in is saved plainly says whether the keychain was switched off or not found", async () => {
+  const before = process.env.CHOWDECK_KEYCHAIN;
+  try {
+    process.env.CHOWDECK_KEYCHAIN = "off";
+    assert.equal(await new Session(dir(), null).save(TOKENS), "CHOWDECK_KEYCHAIN is off");
+    delete process.env.CHOWDECK_KEYCHAIN;
+    assert.equal(await new Session(dir(), null).save(TOKENS), "no system keychain was found");
+  } finally {
+    if (before === undefined) delete process.env.CHOWDECK_KEYCHAIN;
+    else process.env.CHOWDECK_KEYCHAIN = before;
+  }
+});
