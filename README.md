@@ -78,7 +78,7 @@ chowdeck status ORDER_ID
 | `pay options \| use wallet \| use card` | Choose how to pay (wallet by default) |
 | `quote`, `order` | Price the order, then review or confirm it |
 | `status`, `timeline`, `history` | Look at an order once, or at this computer's record of orders |
-| `track ORDER_ID` | Watch an order: prints it each time it changes, for 90 minutes or until no step Chowdeck listed is still to come (`--interval SECONDS`, `--for MINUTES`) |
+| `track ORDER_ID` | Watch an order: prints it each time it changes, for 90 minutes unless you stop it (`--interval SECONDS`, `--for MINUTES`) |
 | `vouchers list \| balances \| claim` | Use vouchers |
 | `config --max-spend` | Set your spending limit per order |
 | `skill`, `skill install` | Print or install the agent skill |

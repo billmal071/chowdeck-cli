@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { ChowdeckError, McpClient, toolPayload } from "./mcp.js";
+import { ChowdeckError, isTransient, McpClient, toolPayload } from "./mcp.js";
 
 interface Seen {
   method: string;
@@ -279,4 +279,38 @@ test("listTools returns the server's tools, or none when it names none", async (
   } finally {
     await s.stop();
   }
+});
+
+test("a failure is worth trying again later when no answer came, not when Chowdeck refused", async () => {
+  const cases: [string, (s: Seen) => Answer, (s: Seen) => Answer | undefined, boolean][] = [
+    ["a server error on the call", () => json({}, 503), () => undefined, true],
+    ["a refusal of the call", (s) => result(s, { status: "failed", message: "No such order" }), () => undefined, false],
+    ["rate limiting", () => ({ status: 429 }), () => undefined, false],
+    ["a server error while greeting", () => json({}, 200), () => json({}, 503), true],
+    ["a refused sign-in while greeting", () => json({}, 200), () => ({ status: 401 }), false],
+  ];
+  for (const [label, answer, init, again] of cases) {
+    const s = await serve(answer, init);
+    try {
+      const e = await failure(new McpClient(s.url, token).call("get_order_status"));
+      assert.equal(isTransient(e), again, label);
+      assert.equal(e.tool, "get_order_status");
+    } finally {
+      await s.stop();
+    }
+  }
+  const s = await serve((seen) => result(seen, { status: "success" }));
+  try {
+    const offline = new McpClient(s.url, async () => Promise.reject(new TypeError("fetch failed")));
+    const e = await failure(offline.call("get_order_status"));
+    assert.equal(isTransient(e), true, "the sign-in could not be renewed because the network was down");
+    assert.equal(e.uncertain, false, "and the call itself was never sent");
+    const signedOut = new McpClient(s.url, async () => Promise.reject(new Error("not signed in; run `chowdeck login`")));
+    assert.equal(isTransient(await failure(signedOut.call("get_order_status"))), false);
+  } finally {
+    await s.stop();
+  }
+  assert.equal(isTransient(new TypeError("fetch failed")), true);
+  assert.equal(isTransient(new Error("anything else")), false);
+  assert.equal(isTransient("not an error"), false);
 });

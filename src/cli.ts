@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { addLine, cartHash, cartMismatch, checkLine, estimate, MAX_QTY, parseModifier, quantityOf, updateItems, wireItems } from "./cart.js";
 import { resolveEnv } from "./env.js";
 import { available, clean, cleanLines, expiryMs, get, groupOptions, groupRule, idArg, list, modifierGroups, name, packaging, pick, price, quoteTotal, safeJson, text } from "./fields.js";
-import { ChowdeckError, McpClient } from "./mcp.js";
+import { ChowdeckError, isTransient, McpClient } from "./mcp.js";
 import { formatMoney, knownCurrency, toMinor } from "./money.js";
 import { accessToken, login, type Tokens } from "./oauth.js";
 import { installSkill, skillText } from "./skill.js";
@@ -363,43 +363,42 @@ async function main(argv: string[]): Promise<void> {
       const again = `Run \`chowdeck track ${clean(pos[0])}${v.sandbox ? " --sandbox" : ""}\` to go on.`;
       const until = Date.now() + minutes * 60_000;
       let shown = "";
-      let status = "unknown";
-      let sawComing = false;
+      let status = ""; // empty until a look has worked
       let failures = 0;
-      // Only reads: each look asks for the order's status and its timeline, and changes nothing.
+      let lastFailure = "";
+      // Only reads, and no judgement of its own: nobody has yet seen what Chowdeck's timeline looks
+      // like when an order is over, so this watches for the time given and reports what it is told.
       for (;;) {
         try {
           const order = await api.call("get_order_status", { order_id: idArg(pos[0]) });
-          const timeline = await api.call("get_order_timeline", { order_id: idArg(pos[0]) });
+          // The status alone is worth showing, so a timeline that can't be read is not a failed look.
+          const timeline = await api.call("get_order_timeline", { order_id: idArg(pos[0]) }).catch((e: Error) => ({ error: e.message }));
           failures = 0;
           status = statusOf(order);
           const steps = stepsOf(timeline);
+          const unread = text(get(timeline, "error"));
+          const none = unread ? `  (timeline not read: ${unread})` : "  (no steps found in Chowdeck's reply)";
           // With --json every change in the replies counts, since this CLI may not know every field.
-          const view = v.json ? safeJson({ order, timeline }, 0) : [`order ${clean(pos[0])}: ${status}`, ...(steps.length ? steps.map(stepLine) : ["  (no steps found in Chowdeck's reply)"])].join("\n");
+          const view = v.json ? safeJson({ order, timeline }, 0) : [`order ${clean(pos[0])}: ${status}`, ...(steps.length ? steps.map(stepLine) : [none])].join("\n");
           if (view !== shown) {
             shown = view;
             const at = new Date();
             console.log(v.json ? safeJson({ at: at.toISOString(), order, timeline }, 0) : cleanLines(`${at.toTimeString().slice(0, 5)}  ${view}\n`));
           }
-          // A step with no time is still to come. Steps that all have times prove nothing by
-          // themselves (Chowdeck may list only what has happened), so stop only once steps that
-          // were seen coming have all happened.
-          const coming = steps.filter((s) => !stepTime(s)).length;
-          if (sawComing && coming === 0) {
-            return void console.log(v.json ? safeJson({ stopped: "no_steps_to_come", status }, 0) : `No step that Chowdeck listed is still to come; stopped watching. Last status: ${status}.`);
-          }
-          if (coming > 0) sawComing = true;
         } catch (e) {
-          // A reply that never came may come next time; a refusal (not found, signed out, rate limited) will not.
+          // An answer that never came may come at the next look; a refusal (not found, signed out, rate limited) will not.
           failures += 1;
-          const message = (e as Error).message;
-          if ((e as ChowdeckError).uncertain !== true) throw new Error(`${message}. Stopped watching; the order itself is not affected. ${again}`);
-          if (failures === 3) throw new Error(`${message}. Stopped watching after 3 failures in a row; the order itself is not affected. ${again}`);
-          console.error(`warning: could not read the order (${clean(message)}); looking again in ${every} seconds`);
+          lastFailure = (e as Error).message;
+          const stop = (why: string) => new ChowdeckError(`${lastFailure}. ${why}; the order itself is not affected. ${again}`, "get_order_status", (e as ChowdeckError).payload);
+          if (!isTransient(e)) throw stop("Stopped watching");
+          if (failures === 3) throw stop("Stopped watching after 3 failures in a row");
+          console.error(`warning: could not read the order (${clean(lastFailure)}); will look again`);
         }
         const wait = Math.min(every * 1000, until - Date.now());
         if (wait <= 0) {
-          return void console.log(v.json ? safeJson({ stopped: "time_limit", status, watched_minutes: minutes }, 0) : `Stopped watching after ${minutes} minutes. Last status: ${status}. ${again}`);
+          if (!status) throw new Error(`could not read the order in ${minutes} minutes (${lastFailure}). The order itself is not affected. ${again}`);
+          if (v.json) return void console.log(safeJson({ stopped: "time_limit", status, failed_looks: failures, watched_minutes: minutes }, 0));
+          return void console.log(`Stopped watching after ${minutes} minutes. Last status: ${status}${failures ? " (the last look failed)" : ""}. ${again}`);
         }
         await new Promise((r) => setTimeout(r, wait));
       }
@@ -458,7 +457,9 @@ async function main(argv: string[]): Promise<void> {
 
   /** An order's status in Chowdeck's own word. */
   function statusOf(order: unknown, missing = "unknown"): string {
-    return text(pick(pick(order, "data") ?? order, "status", "order_status")) || missing;
+    // Outside `data`, "status" is the reply's own word ("success"), not the order's.
+    const data = get(order, "data");
+    return text(data && typeof data === "object" ? pick(data, "status", "order_status") : get(order, "order_status")) || missing;
   }
 
   function stepsOf(timeline: unknown): Record<string, unknown>[] {
