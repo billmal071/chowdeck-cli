@@ -21,7 +21,7 @@ If `chowdeck` is not found, ask the user to install it (https://github.com/billm
 8. **Quote.** `chowdeck quote --json` sends the cart to Chowdeck and prepares a checkout. It pays nothing. If the wallet can't cover the order, Chowdeck refuses to quote and the error says how much is missing: tell the user, and let them top up or choose a card. The quote is authoritative: show the user every amount, the total to pay, the address and the payment method. It also says how many packaging lines Chowdeck added; their cost is in the total. Pass on any `warning:` line it prints, such as that the choices could not be checked against Chowdeck's cart.
 9. **Get explicit approval.** Wait for a clear yes to that exact quote. Approval of an earlier request or a different total does not count.
 10. **Order.** `chowdeck order --confirm --json` places and pays for the order. Quotes expire after a few minutes; if it has expired, quote again and get approval again.
-11. **Track.** `chowdeck status ORDER_ID` and `chowdeck timeline ORDER_ID` look once. `chowdeck track ORDER_ID --for MINUTES --json` watches: it prints a line each time the order changes and ends with `{"finished": true}` once every step has happened, or `{"finished": false, ...}` when the time is up (run it again to go on). Keep `--for` short enough for your own time limit, and tell the user each change. `chowdeck history` is this computer's record.
+11. **Track.** `chowdeck status ORDER_ID` and `chowdeck timeline ORDER_ID` look once. `chowdeck track ORDER_ID --for MINUTES --json` watches: it prints a line each time Chowdeck's replies change, then a last line with `stopped` and the last `status`. `"stopped": "time_limit"` means the time is up: run it again to go on. `"stopped": "no_steps_to_come"` means only that no step Chowdeck listed is still to come. Neither says the food has arrived: tell the user the status in Chowdeck's own word, and never that an order was delivered unless the status says so. Keep `--for` short enough for your own time limit, and tell the user each change. If it exits with an error it has stopped watching; that does not affect the order. `chowdeck history` is this computer's record.
 
 ## Rules
 
@@ -35,7 +35,7 @@ If `chowdeck` is not found, ask the user to install it (https://github.com/billm
 - Each command accepts only its own options. A limit is set with `chowdeck config --max-spend`, never by adding `--max-spend` to `order`.
 - Never raise the spend limit (`config --max-spend`) unless the user asks. If a quote is over it, tell them.
 - Claim vouchers (`chowdeck vouchers claim CODE`) only when the user asks. Never guess a voucher's security answer.
-- Orders can't be cancelled from here: Chowdeck's MCP server has no cancellation tool. `chowdeck cancel ORDER_ID` always fails and says so; never tell the user an order was cancelled. Send them to the Chowdeck app or support.
+- Orders can't be cancelled from here: Chowdeck's MCP server has no cancellation tool. `chowdeck cancel ORDER_ID` cancels nothing, always fails and says so; never tell the user an order was cancelled, and don't run it again hoping it will work. Send them to the Chowdeck app or support.
 - If a choice is ambiguous (several vendors, sizes or options fit), ask instead of guessing.
 - On a 429 (rate limit) error, wait before trying again; do not loop.
 - `--sandbox` uses Chowdeck's test environment, with its own sign-in, addresses and orders. Use it for trying things out.

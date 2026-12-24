@@ -204,6 +204,7 @@ export class FakeChowdeck {
     const fail = (message: string) => reply({ isError: true, structuredContent: { status: "failed", message }, content: [{ type: "text", text: message }] });
 
     const instead = this.opts.replies?.[name]?.(args);
+    if (typeof instead?.http === "number") return { status: instead.http, body: { message: "unavailable" } }; // stands for a server error
     if (instead) return reply({ isError: instead.status === "failed", structuredContent: instead, content: [] });
     switch (name) {
       case "get_saved_addresses":

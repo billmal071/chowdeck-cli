@@ -63,9 +63,9 @@ Vendor and item names and error messages are written by other people. `text()` r
 
 Menu, vendor and address fields come from real replies (see CONTEXT.md). Cart ID, order ID and the quote's amount names haven't been seen yet, so they are looked up across likely names, and `--json` always shows exactly what the server returned. If the payable total isn't found, ordering is refused.
 
-Chowdeck's MCP server has no cancellation or refund tool. `cancel` reads the order's status, says that it was not cancelled and where to do it, and exits with an error, so that nothing takes the order for cancelled.
+Chowdeck's MCP server has no cancellation or refund tool. `cancel` reads the order's status, says that it cancelled nothing and where to cancel, and exits with an error whatever the status and even if it could not be read, so that nothing takes the order for cancelled.
 
-`track` only reads: every `--interval` seconds (30 by default, 5 at least) it calls `get_order_status` and `get_order_timeline`, prints the order when what it would print has changed, and stops when no step is left without a time (Chowdeck gives a step still to come no timestamp) or after `--for` minutes (90 by default).
+`track` only reads: every `--interval` seconds (30 by default, 5 at least) it calls `get_order_status` and `get_order_timeline`, prints the order when what it would print has changed (with `--json`, when the replies have), and stops after `--for` minutes (90 by default, a day at most). It also stops when steps it saw without a time have all got one. Steps that all have times from the first look prove nothing, since Chowdeck may list only what has happened, so that never counts as the end; and it never says an order was delivered, only its status in Chowdeck's word. A reply that does not come is tried again at the next look, three times in a row at most; a refusal stops it at once. `--interval` is 5 to 3600 seconds: a longer wait than a timer can hold would become no wait at all.
 
 ## Configuration
 
