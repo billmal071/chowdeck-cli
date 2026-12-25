@@ -79,7 +79,7 @@ chowdeck status ORDER_ID
 | `quote`, `order` | Price the order, then review or confirm it |
 | `status`, `timeline`, `history` | Look at an order once, or at this computer's record of orders |
 | `track ORDER_ID` | Watch an order: prints it each time it changes, for 90 minutes unless you stop it with Ctrl-C (`--interval SECONDS`, `--for MINUTES`) |
-| `remind set 13:00 --days weekdays` | A notification at that time on this computer, unless you ordered that day. `remind list`, `remind off [TIME]`, `remind test`. It never orders anything. Linux and macOS |
+| `remind set 13:00 --days weekdays` | A notification at that time on this computer, unless you ordered that day. `remind list`, `remind off [TIME]`, `remind test`. It never orders anything. Linux and macOS; run `remind set` again after moving chowdeck or changing your Node version |
 | `vouchers list \| balances \| claim` | Use vouchers |
 | `config --max-spend` | Set your spending limit per order |
 | `skill`, `skill install` | Print or install the agent skill |

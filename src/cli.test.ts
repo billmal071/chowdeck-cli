@@ -1082,10 +1082,12 @@ test("a cart cleared before the confirmation is sent stops the order, and once s
   } finally {
     await cleared.fake.stop();
   }
-  const kept = await filledCart({ initDelayMs: 700, confirmDelayMs: 700 });
+  // The confirmation takes long enough that `cart clear` below runs while it is still under way,
+  // however slowly a loaded machine starts that command.
+  const kept = await filledCart({ initDelayMs: 700, confirmDelayMs: 6000 });
   try {
     await kept.ok("quote");
-    const ordering = kept.run("order", "--confirm");
+    const ordering = kept.runWith({ CHOWDECK_TIMEOUT_MS: "30000" }, "order", "--confirm");
     await until(kept.home, "confirming");
     aged(kept.home);
     await sent(kept.fake);
@@ -2336,17 +2338,28 @@ test("cancel always says that nothing was cancelled, with the order's status whe
 function standInTools() {
   const dir = mkdtempSync(join(tmpdir(), "chowdeck-standin-"));
   const log = join(dir, "calls.jsonl");
+  const absent = join(dir, "not-installed"); // while this file exists, the scheduler says nothing is installed
   const script = join(dir, "record.cjs");
   // NODE_OPTIONS reaches the CLI too, so the script acts only when it is started as one of the tools.
   writeFileSync(
     script,
-    `const a = process.argv.slice(1); const k = require("node:path").basename(a[0] || "");
-if (["install", "remove", "installed", "Time to eat"].includes(k)) { require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify([k, ...a.slice(1)]) + "\\n"); process.exit(0); }`,
+    `const fs = require("node:fs"); const a = process.argv.slice(1); const k = require("node:path").basename(a[0] || "");
+if (["install", "remove", "installed", "Time to eat"].includes(k)) {
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([k, ...a.slice(1), process.env.CHOWDECK_HOME]) + "\\n");
+  process.exit(k === "installed" && fs.existsSync(${JSON.stringify(absent)}) ? 1 : 0);
+}`,
   );
-  const calls = (): string[][] => (existsSync(log) ? readFileSync(log, "utf8").trimEnd().split("\n").map((l) => JSON.parse(l)) : []);
-  return { calls, env: { CHOWDECK_SCHEDULER: process.execPath, CHOWDECK_NOTIFIER: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(script)}` } };
+  /** Each call as [what, ...arguments]; the CHOWDECK_HOME it ran with is dropped. */
+  const calls = (): string[][] => (existsSync(log) ? readFileSync(log, "utf8").trimEnd().split("\n").map((l) => (JSON.parse(l) as string[]).slice(0, -1)) : []);
+  return { calls, absent, env: { CHOWDECK_SCHEDULER: process.execPath, CHOWDECK_NOTIFIER: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(script)}` } };
 }
 const clock = (d: Date) => `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
+/** Puts reminders in place as `remind set` would have, without the "starts tomorrow" rule. */
+function remindersAt(home: string, ...times: string[]) {
+  mkdirSync(join(home, "production"), { recursive: true });
+  writeFileSync(join(home, "production", "reminders.json"), JSON.stringify({ reminders: times.map((time) => ({ time, days: EVERY_DAY })), fired: {} }));
+}
 
 test("remind set has the system run the check, and list and off show and remove reminders", async () => {
   const { fake, runWith, home } = await setup();
@@ -2354,12 +2367,13 @@ test("remind set has the system run the check, and list and off show and remove 
   const go = async (...args: string[]) => {
     const r = await runWith(tools.env, ...args);
     assert.equal(r.code, 0, `chowdeck ${args.join(" ")} failed: ${r.err}`);
+    assert.equal(r.err, "", args.join(" "));
     return r.out;
   };
   try {
     assert.equal(await go("remind"), "no reminders; add one with `chowdeck remind set 13:00 --days weekdays`\n");
     const set = await go("remind", "set", "13:00", "--days", "weekdays");
-    assert.match(set, /^reminding at 13:00 \(weekdays\), unless you have ordered that day\. It only shows a notification, and only while this computer is on\.\nSee one now with `chowdeck remind test`\.\n$/);
+    assert.match(set, /^reminding at 13:00 \(weekdays\), unless you have ordered that day\. It only shows a notification, and only while this computer is on\.\nThe first one is the next time 13:00 comes round\. See one now with `chowdeck remind test`\.\nIf you move chowdeck or change your Node version, run this again\.\n$/);
     const [installed] = tools.calls();
     assert.equal(installed![0], "install");
     assert.equal(installed![2], CLI, "the check is this very program, by its full path");
@@ -2370,14 +2384,40 @@ test("remind set has the system run the check, and list and off show and remove 
     assert.equal(await go("remind", "list"), "  08:30  daily\n  13:00  weekdays\n");
     await go("remind", "set", "13:00", "--days", "mon,wed");
     assert.equal(await go("remind", "list"), "  08:30  daily\n  13:00  mon,wed\n", "setting a time again replaces it");
-    assert.deepEqual(JSON.parse(await go("remind", "list", "--json")), [{ time: "08:30", days: [0, 1, 2, 3, 4, 5, 6] }, { time: "13:00", days: [1, 3] }]);
+    assert.deepEqual(JSON.parse(await go("remind", "list", "--json")), [{ time: "08:30", days: EVERY_DAY }, { time: "13:00", days: [1, 3] }]);
+
+    // A schedule that has gone missing is said, since the list alone would look healthy.
+    writeFileSync(tools.absent, "");
+    const missing = await runWith(tools.env, "remind", "list");
+    assert.equal(missing.out, "  08:30  daily\n  13:00  mon,wed\n");
+    assert.equal(missing.err, "warning: the schedule that runs these reminders is not installed on this computer, so none will be shown; run `chowdeck remind set TIME` again\n");
+    rmSync(tools.absent);
 
     assert.equal(await go("remind", "off", "13:00"), "removed; still reminding at 08:30\n");
     assert.equal(tools.calls().some((c) => c[0] === "remove"), false, "the check stays while a reminder is left");
+    assert.equal(await go("remind", "off", "08:30"), "reminders are off\n");
+    assert.deepEqual(tools.calls().at(-1), ["remove"], "removing the last one removes the check");
+    await go("remind", "set", "9:00");
     assert.equal(await go("remind", "off"), "reminders are off\n");
     assert.deepEqual(tools.calls().at(-1), ["remove"]);
-    assert.deepEqual(state(home, "reminders.json").reminders, []);
+    assert.deepEqual(state(home, "reminders.json"), { reminders: [], fired: {} });
     assert.equal(fake.calls.length, 0, "reminders never talk to Chowdeck");
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a reminder set after its time has passed today is first shown tomorrow, and the check is told where the data is", async () => {
+  const { fake, runWith, home } = await setup();
+  const tools = standInTools();
+  try {
+    const now = clock(new Date());
+    assert.equal((await runWith(tools.env, "remind", "set", now)).code, 0);
+    assert.equal(state(home, "reminders.json").fired[now]?.length, 10, "marked as dealt with for today");
+    assert.equal((await runWith(tools.env, "remind", "tick")).out, "no reminder is due\n", "typed at lunchtime, it does not go off five minutes later");
+    assert.equal(tools.calls().some((c) => c[0] === "Time to eat"), false);
+    // CHOWDECK_HOME reaches the check through the environment the scheduler is given, not by luck.
+    assert.equal(JSON.parse(readFileSync(join(home, "production", "reminders.json"), "utf8")).reminders.length, 1);
   } finally {
     await fake.stop();
   }
@@ -2395,19 +2435,19 @@ test("the check shows a notification once when a reminder is due, and none if an
   try {
     assert.equal(await go("remind", "tick"), "no reminder is due\n");
     const now = clock(new Date());
-    await go("remind", "set", clock(new Date(Date.now() + 3 * 3_600_000))); // three hours from now
+    remindersAt(home, clock(new Date(Date.now() + 3 * 3_600_000))); // three hours from now
     assert.deepEqual(JSON.parse(await go("remind", "tick", "--json")), { due: null });
-    await go("remind", "set", now);
+    remindersAt(home, now);
     assert.equal(await go("remind", "tick"), `${now}: reminded\n`);
     assert.deepEqual(notified(), [["Time to eat", 'You have not ordered today. Find something with: chowdeck search "jollof"']]);
     assert.equal(await go("remind", "tick"), "no reminder is due\n", "once a day");
     assert.equal(notified().length, 1);
 
-    // Setting it again allows it today once more; this time an order was placed today.
-    await go("remind", "set", now);
+    // Due again, but this time an order was placed today.
+    remindersAt(home, now);
     appendFileSync(join(home, "production", "orders.jsonl"), `\n${JSON.stringify({ at: new Date().toISOString(), event: "confirmed", order_id: 7 })}\n`);
     assert.deepEqual(JSON.parse(await go("remind", "tick", "--json")), { due: now, notified: false });
-    await go("remind", "set", now);
+    remindersAt(home, now);
     assert.equal(await go("remind", "tick"), `${now}: you have ordered today, so no reminder\n`);
     assert.equal(notified().length, 1, "no second notification");
     assert.equal(fake.calls.length, 0);
@@ -2424,8 +2464,8 @@ test("remind test shows a notification now, and a notifier that fails is an erro
     assert.equal(shown.out, "a notification was shown\n");
     assert.deepEqual(tools.calls(), [["Time to eat", "This is a test: chowdeck reminders work on this computer."]]);
 
-    await runWith(tools.env, "remind", "set", clock(new Date()));
-    // A notifier that can't be started: node, asked to run a file that does not exist.
+    remindersAt(home, clock(new Date()));
+    // A notifier that fails: node, asked to run a file that does not exist.
     const broken = { ...tools.env, NODE_OPTIONS: "" };
     const failed = await runWith(broken, "remind", "tick");
     assert.equal(failed.code, 1);
@@ -2433,6 +2473,23 @@ test("remind test shows a notification now, and a notifier that fails is an erro
     assert.deepEqual(state(home, "reminders.json").fired, {}, "not marked as dealt with");
     assert.match((await runWith(tools.env, "remind", "tick")).out, /: reminded\n$/, "so the next check shows it");
     assert.match((await runWith(broken, "remind", "test")).err, /could not show the notification/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a tool that is not installed is named at once, without a minute's wait", async () => {
+  const { fake, runWith } = await setup();
+  const tools = standInTools();
+  try {
+    const nowhere = join(tmpdir(), "no-such-chowdeck-tool");
+    const started = Date.now();
+    const r = await runWith({ ...tools.env, CHOWDECK_NOTIFIER: nowhere }, "remind", "test");
+    assert.equal(r.code, 1);
+    assert.match(r.err, /^error: could not show the notification: .*no-such-chowdeck-tool could not be started \(.*ENOENT.*\)\. Is it installed\?\n$/);
+    assert.ok(Date.now() - started < 20_000, "the command ends when the tool can't be started");
+    const set = await runWith({ ...tools.env, CHOWDECK_SCHEDULER: nowhere }, "remind", "set", "13:00");
+    assert.match(set.err, /^error: could not start the reminder schedule: .*could not be started/);
   } finally {
     await fake.stop();
   }
@@ -2452,12 +2509,35 @@ test("a schedule that can't be installed leaves no reminder behind, and remind r
     assert.match((await runWith(tools.env, "remind", "snooze")).err, usage);
     assert.match((await runWith(tools.env, "remind", "set", "25:00")).err, /TIME must be HH:MM on the 24-hour clock, as in 13:00/);
     assert.match((await runWith(tools.env, "remind", "off", "noon")).err, /TIME must be HH:MM/);
-    assert.match((await runWith(tools.env, "remind", "set", "13:00", "--days", "someday")).err, /--days must be daily, weekdays, weekends/);
+    for (const days of ["someday", "constructor", "__proto__"]) assert.match((await runWith(tools.env, "remind", "set", "13:00", "--days", days)).err, /--days must be daily, weekdays, weekends/, days);
     assert.match((await runWith(tools.env, "remind", "set", "13:00", "--sandbox")).err, /reminders are for real orders; run `chowdeck remind` without --sandbox/);
     assert.match((await run("menu", "501", "--days", "daily")).err, /--days is not an option of `chowdeck menu`/);
     assert.match((await runWith(tools.env, "remind", "set", "13:00", "14:00")).err, /takes no more arguments/);
     assert.deepEqual(tools.calls(), [], "none of those reached the scheduler or the notifier");
-    assert.match(await (await run("help")).out, /chowdeck remind set TIME \[--days daily\|weekdays\|weekends\|mon-fri\|mon,wed,fri\]/);
+    assert.match((await run("help")).out, /chowdeck remind set TIME \[--days daily\|weekdays\|weekends\|mon-fri\|mon,wed,fri\]/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a damaged reminders file is named as such, installs nothing, and remind off clears it", async () => {
+  const { fake, runWith, home } = await setup();
+  const tools = standInTools();
+  try {
+    mkdirSync(join(home, "production"), { recursive: true });
+    const damaged = /^error: the reminders file is damaged; run `chowdeck remind off`, then set your reminders again\n$/;
+    for (const content of ['{"reminders": [{"time": "13:00", "da', '{"reminders": null}', '{"reminders": [{"time": "13:00"}], "fired": {}}']) {
+      writeFileSync(join(home, "production", "reminders.json"), content);
+      for (const args of [["remind", "tick"], ["remind", "list"], ["remind", "set", "13:00"], ["remind", "off", "13:00"]]) {
+        const r = await runWith(tools.env, ...args);
+        assert.equal(r.code, 1, args.join(" "));
+        assert.match(r.err, damaged, args.join(" "));
+      }
+    }
+    assert.deepEqual(tools.calls(), [], "nothing was installed over a file that could not be read");
+    assert.equal((await runWith(tools.env, "remind", "off")).out, "reminders are off\n");
+    assert.deepEqual(tools.calls(), [["remove"]]);
+    assert.equal((await runWith(tools.env, "remind", "set", "13:00")).code, 0, "and reminders can be set again");
   } finally {
     await fake.stop();
   }

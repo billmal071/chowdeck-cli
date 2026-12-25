@@ -147,3 +147,11 @@ test("a tool that exits without reading a long input, or is stopped by a signal,
     await assert.rejects(systemKeychain("a", dir(), "linux", killed)!.set("k"), /secret-tool failed/);
   });
 });
+
+test("a tool that does not finish in time is stopped, and one that can't be started does not keep the command waiting", async () => {
+  const started = Date.now();
+  const slow = await run(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], "", 300);
+  assert.notEqual(slow.code, 0, "stopped, so not a success");
+  assert.ok(Date.now() - started < 10_000);
+  await assert.rejects(run(join(dir(), "no-such-tool"), [], "", 30_000), /ENOENT/);
+});

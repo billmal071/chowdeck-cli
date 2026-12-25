@@ -11,9 +11,9 @@ import { available, clean, cleanLines, expiryMs, get, groupOptions, groupRule, i
 import { ChowdeckError, isTransient, McpClient } from "./mcp.js";
 import { formatMoney, knownCurrency, toMinor } from "./money.js";
 import { accessToken, login, type Tokens } from "./oauth.js";
-import { dayNames, dueNow, localDay, needNotifier, needScheduler, orderedOn, parseDays, parseTime } from "./remind.js";
+import { checkEnvironment, dayNames, dueNow, firedAfterSet, localDay, needNotifier, needScheduler, needTools, orderedOn, parseDays, parseTime } from "./remind.js";
 import { installSkill, skillText } from "./skill.js";
-import { Store, type Cart, type PendingCheckout, type Settings } from "./store.js";
+import { root, Store, type Cart, type PendingCheckout, type Settings } from "./store.js";
 
 /** What a reminder says. Fixed words: nothing from Chowdeck or the order log is put in a notification. */
 const REMINDER = { title: "Time to eat", body: 'You have not ordered today. Find something with: chowdeck search "jollof"' };
@@ -613,26 +613,39 @@ async function main(argv: string[]): Promise<void> {
       case "list": {
         const r = await store.reminders();
         const lines = r.reminders.map((x) => `  ${x.time}  ${dayNames(x.days)}`);
+        if (lines.length && !(await scheduler().installed())) {
+          console.error("warning: the schedule that runs these reminders is not installed on this computer, so none will be shown; run `chowdeck remind set TIME` again");
+        }
         return out(r.reminders, lines.length ? lines.join("\n") : "no reminders; add one with `chowdeck remind set 13:00 --days weekdays`");
       }
       case "set": {
         if (!pos[1]) throw new Error(usageLine);
         const reminder = { time: parseTime(pos[1]), days: parseDays(v.days) };
-        needNotifier(); // say now, not at lunchtime, if this system has no way to notify
-        // The check that the system will run: this very program, by its full path, every five minutes.
-        await scheduler().install([realpathSync(process.execPath), fileURLToPath(import.meta.url), "remind", "tick"]);
+        await store.reminders(); // a damaged file is reported before anything is installed
+        // The check that the system will run: this very program, by its full path, every five minutes,
+        // told where this command keeps its data.
+        await needTools(process.platform, homedir(), process.env).scheduler.install([realpathSync(process.execPath), fileURLToPath(import.meta.url), "remind", "tick"], checkEnvironment(root, process.env));
         await store.lockCheckout(async () => {
           const r = await store.reminders();
-          const { [reminder.time]: _, ...fired } = r.fired; // a reminder that was changed may be shown again today
-          await store.saveReminders({ reminders: [...r.reminders.filter((x) => x.time !== reminder.time), reminder].sort((a, b) => a.time.localeCompare(b.time)), fired });
+          const reminders = [...r.reminders.filter((x) => x.time !== reminder.time), reminder].sort((a, b) => a.time.localeCompare(b.time));
+          await store.saveReminders({ reminders, fired: firedAfterSet(r.fired, reminder.time, new Date()) });
         });
-        return out(reminder, `reminding at ${reminder.time} (${dayNames(reminder.days)}), unless you have ordered that day. It only shows a notification, and only while this computer is on.\nSee one now with \`chowdeck remind test\`.`);
+        return out(
+          reminder,
+          `reminding at ${reminder.time} (${dayNames(reminder.days)}), unless you have ordered that day. It only shows a notification, and only while this computer is on.\nThe first one is the next time ${reminder.time} comes round. See one now with \`chowdeck remind test\`.\nIf you move chowdeck or change your Node version, run this again.`,
+        );
       }
       case "off": {
-        const time = pos[1] === undefined ? undefined : parseTime(pos[1]);
+        if (pos[1] === undefined) {
+          // All of them. The file is not read, so this also clears up after one that was damaged.
+          await store.lockCheckout(() => store.saveReminders({ reminders: [], fired: {} }));
+          await scheduler().remove();
+          return out([], "reminders are off");
+        }
+        const time = parseTime(pos[1]);
         const left = await store.lockCheckout(async () => {
           const r = await store.reminders();
-          const reminders = r.reminders.filter((x) => time !== undefined && x.time !== time);
+          const reminders = r.reminders.filter((x) => x.time !== time);
           await store.saveReminders({ reminders, fired: r.fired });
           return reminders;
         });
@@ -645,8 +658,7 @@ async function main(argv: string[]): Promise<void> {
       case "tick": {
         // Run by the system every five minutes. It reads this computer's own files and calls nobody.
         const now = new Date();
-        const r = await store.reminders();
-        const due = dueNow(r, now);
+        const due = dueNow(await store.reminders(), now);
         if (!due) return out({ due: null }, "no reminder is due");
         const ordered = orderedOn(await store.history(), now);
         if (!ordered) await needNotifier().notify(REMINDER.title, REMINDER.body);
