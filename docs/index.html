@@ -111,7 +111,7 @@
   <div class="wrap">
     <div class="top">
       <span class="brand"><img src="logo.svg" alt="" width="28" height="28">chowdeck-cli</span>
-      <nav aria-label="Main"><a href="#install">Install</a><a href="#after">After you order</a><a href="#test">Help test it</a><a href="https://github.com/billmal071/chowdeck-cli">GitHub</a></nav>
+      <nav aria-label="Main"><a href="#install">Install</a><a href="#after">Track and reminders</a><a href="#test">Help test it</a><a href="https://github.com/billmal071/chowdeck-cli">GitHub</a></nav>
     </div>
     <div class="hero">
       <div>
@@ -172,16 +172,16 @@ chowdeck address use ADDRESS_ID</pre></div>
   </section>
 
   <section id="after">
-    <h2>After you order</h2>
+    <h2>Track and reminders</h2>
     <ul class="steps">
       <li>
-        <p>Watch the order from your terminal. It prints the order each time it changes, and stops after 90 minutes or when you press Ctrl-C. You can ask your agent to watch it for you.</p>
+        <p>Watch the order from your terminal. It prints the order each time it changes, for 90 minutes or until you press Ctrl-C. It doesn’t stop by itself when the food arrives, and it gives up early if Chowdeck stops answering. You can ask your agent to watch it for you.</p>
         <div class="code"><pre tabindex="0">chowdeck track ORDER_ID</pre></div>
       </li>
       <li>
-        <p>Forget to eat? Get a notification on your computer at the times you choose, on Linux and macOS. It stays quiet on days you have already ordered, and it never orders anything.</p>
+        <p>Forget to eat? Get a notification on your computer at the times you choose, on Linux and macOS. It stays quiet on days you have already ordered with chowdeck on this computer, and it never orders anything. To stop the reminders, run <code>chowdeck remind off</code>.</p>
         <div class="code"><pre tabindex="0">chowdeck remind set 13:00 --days weekdays
-chowdeck remind off</pre></div>
+chowdeck remind test</pre></div>
       </li>
     </ul>
   </section>
