@@ -79,7 +79,7 @@ chowdeck track ORDER_ID               # watch it as it moves
 | `quote`, `order` | Price the order, then review or confirm it |
 | `status`, `timeline`, `history` | Look at an order once, or at this computer's record of orders |
 | `track ORDER_ID` | Watch an order: prints it each time it changes, for 90 minutes unless you stop it with Ctrl-C (`--interval SECONDS`, `--for MINUTES`) |
-| `remind set \| list \| off \| test` | A notification at a set time, unless you ordered that day. See [Reminders to eat](#reminders-to-eat) |
+| `remind set \| list \| off \| test` | A notification at a set time, unless you ordered here that day. See [Reminders to eat](#reminders-to-eat) |
 | `vouchers list \| balances \| claim` | Use vouchers |
 | `config --max-spend` | Set your spending limit per order |
 | `skill`, `skill install` | Print or install the agent skill |
@@ -90,14 +90,16 @@ chowdeck track ORDER_ID               # watch it as it moves
 
 ```bash
 chowdeck remind set 13:00 --days weekdays   # also: weekends, daily, or mon,wed,fri
-chowdeck remind test                        # show the notification now
+chowdeck remind test                        # show the notification now, to see that it works
 chowdeck remind list
-chowdeck remind off                         # or: remind off 13:00
 ```
 
-At each time you set, your computer shows a notification, unless you already ordered that day. It never orders anything, and it only works while this computer is on. Your agent can set it up if you ask: "remind me to eat at 1pm on weekdays".
+Around each time you set, your computer shows a notification, unless you already ordered that day with chowdeck on this computer. It doesn't know about orders made in the Chowdeck app or anywhere else. It never orders anything. Your agent can set it up if you ask: "remind me to eat at 1pm on weekdays".
 
-Linux (systemd) and macOS only; on macOS it has passed the tests but hasn't been tried on a real Mac yet. Run `remind set` again after moving the chowdeck-cli folder or changing your Node version.
+- **Timing:** the check runs every five minutes while this computer is on and you are logged in. If it was asleep at the time, the reminder shows when it wakes, up to two hours late.
+- **Turning it off:** `chowdeck remind off 13:00` removes one reminder, and `chowdeck remind off` removes them all.
+- **Where it works:** Linux (needs systemd and `notify-send`) and macOS. On macOS it has passed the tests but hasn't been tried on a real Mac yet.
+- **After moving things:** run `remind set` again after moving the chowdeck-cli folder or changing your Node version.
 
 ## Safety
 
