@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -108,7 +108,7 @@ test("the check is given the data folder as a full path, and the notifier if one
   const relative = checkEnvironment("rel/chow", { CHOWDECK_NOTIFIER: "/opt/notify" });
   assert.equal(isAbsolute(relative.CHOWDECK_HOME!), true, "a folder given relative to here would mean another folder to the check");
   assert.match(relative.CHOWDECK_HOME!, /rel.chow$/);
-  assert.equal(relative.CHOWDECK_NOTIFIER, "/opt/notify");
+  assert.equal(relative.CHOWDECK_NOTIFIER, resolve("/opt/notify"));
   // A notifier given as a path relative to here is made a full path too; a bare name is left for the system to find.
   assert.equal(checkEnvironment("/d", { CHOWDECK_NOTIFIER: "./notify.sh" }).CHOWDECK_NOTIFIER, resolve("./notify.sh"));
   assert.equal(checkEnvironment("/d", { CHOWDECK_NOTIFIER: "tools\\notify.cmd" }).CHOWDECK_NOTIFIER, resolve("tools\\notify.cmd"));
@@ -230,7 +230,8 @@ test("Linux: a schedule that can't be started is undone, and one that worked bef
   // A schedule file that is there but can't be read is not written over, and so not lost.
   const odd = dir();
   mkdirSync(join(odd, ".config", "systemd", "user", "chowdeck-remind.service"), { recursive: true });
-  await assert.rejects(systemScheduler("linux", odd, {}, tool().exec)!.install(CHECK, {}), /EISDIR/);
+  // The error is the one from reading it: nothing was written, so nothing had to be undone.
+  await assert.rejects(systemScheduler("linux", odd, {}, tool().exec)!.install(CHECK, {}), /illegal operation on a directory, read/);
   assert.equal(existsSync(join(odd, ".config", "systemd", "user", "chowdeck-remind.service")), true);
   assert.equal(existsSync(join(odd, ".config", "systemd", "user", "chowdeck-remind.timer")), false);
 
@@ -238,6 +239,10 @@ test("Linux: a schedule that can't be started is undone, and one that worked bef
   const reloads = tool(({ args }) => (args.includes("enable") ? { code: 1 } : {}));
   await assert.rejects(systemScheduler("linux", home, {}, reloads.exec)!.install(CHECK, {}), /could not start the reminder schedule \(exit 1\)/);
   assert.deepEqual(reloads.calls.map((c) => c.args[1]), ["daemon-reload", "enable", "daemon-reload"]);
+  // If that last step can't run either, the error shown is still the first one.
+  let n = 0;
+  const thenGone: Run = async (_cmd, args) => (++n === 3 ? Promise.reject(new Error("spawn systemctl ENOENT")) : { code: args.includes("enable") ? 1 : 0, out: "", err: "no session bus" });
+  await assert.rejects(systemScheduler("linux", home, {}, thenGone)!.install(CHECK, {}), /^Error: could not start the reminder schedule \(no session bus\)$/);
 
   // Removing works even when systemctl can't be started: the files are what matters.
   await without.remove();
@@ -308,4 +313,17 @@ test("a program named in CHOWDECK_SCHEDULER is asked to install and remove the c
   const missing: Run = async () => Promise.reject(new Error("spawn x ENOENT"));
   await assert.rejects(systemScheduler("linux", dir(), { CHOWDECK_SCHEDULER: "x" }, missing)!.installed(), /could not look at the reminder schedule: x could not be started/);
   await assert.rejects(systemScheduler("linux", dir(), { CHOWDECK_SCHEDULER: "x" }, missing)!.remove(), /could not remove the reminder schedule: x could not be started/);
+});
+
+test("Linux: a schedule file that this user can write but not read is kept when a change to it fails", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const home = dir();
+  const unit = join(home, ".config", "systemd", "user");
+  mkdirSync(unit, { recursive: true });
+  const service = join(unit, "chowdeck-remind.service");
+  writeFileSync(service, "[Service]\nExecStart=/the/one/that/worked\n");
+  chmodSync(service, 0o200);
+  const refusing = tool(({ args }) => (args.includes("enable") ? { code: 1 } : {}));
+  await assert.rejects(systemScheduler("linux", home, {}, refusing.exec)!.install(CHECK, {}), /EACCES/);
+  chmodSync(service, 0o600);
+  assert.match(readFileSync(service, "utf8"), /the\/one\/that\/worked/, "it could not have been put back, so it was not touched");
 });
