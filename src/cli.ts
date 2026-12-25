@@ -613,8 +613,15 @@ async function main(argv: string[]): Promise<void> {
       case "list": {
         const r = await store.reminders();
         const lines = r.reminders.map((x) => `  ${x.time}  ${dayNames(x.days)}`);
-        if (lines.length && !(await scheduler().installed())) {
-          console.error("warning: the schedule that runs these reminders is not installed on this computer, so none will be shown; run `chowdeck remind set TIME` again");
+        if (lines.length) {
+          // The list is shown whatever this finds: a schedule that can't be looked at is a warning, not a failure.
+          const warning = await Promise.resolve()
+            .then(() => scheduler().installed())
+            .then(
+              (there) => (there ? "" : "the schedule that runs these reminders is not installed on this computer, so none will be shown; run `chowdeck remind set TIME` again"),
+              (e: Error) => `could not check whether the schedule that runs these reminders is installed (${e.message})`,
+            );
+          if (warning) console.error(`warning: ${warning}`);
         }
         return out(r.reminders, lines.length ? lines.join("\n") : "no reminders; add one with `chowdeck remind set 13:00 --days weekdays`");
       }
