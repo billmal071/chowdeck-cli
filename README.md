@@ -9,7 +9,7 @@ Let your AI agent order from [Chowdeck](https://chowdeck.com): food, groceries a
 
 See [the website](https://chowdeck.godofshinobi.dev) for a quick look. You get a `chowdeck` command that works in any terminal, and a skill that teaches agents how to use it. It runs on Chowdeck's official MCP server. This is an independent project, not made by Chowdeck.
 
-> **Status: early.** Sign-in, addresses, search, menus, options, carts and listing payment options work on the real Chowdeck. No quote or order has gone all the way through there yet, only against a local stand-in server. Check every quote before you confirm. Want to help test it safely? See [the website](https://chowdeck.godofshinobi.dev/#test).
+> **Status: early.** Sign-in, addresses, search, menus, options, carts and listing payment options work on the real Chowdeck. No quote or order has gone all the way through there yet, only against a local stand-in server, and the same goes for watching an order with `track`. Check every quote before you confirm. Want to help test it safely? See [the website](https://chowdeck.godofshinobi.dev/#test).
 
 ## Install
 
@@ -66,7 +66,7 @@ chowdeck cart add VENDOR_ID ITEM_ID 2 --modifier GROUP_ID:OPTION_ID
 chowdeck quote                        # the real price; pays nothing
 chowdeck order                        # review it
 chowdeck order --confirm              # place it and pay
-chowdeck status ORDER_ID
+chowdeck track ORDER_ID               # watch it as it moves
 ```
 
 | Command | What it does |
@@ -79,12 +79,25 @@ chowdeck status ORDER_ID
 | `quote`, `order` | Price the order, then review or confirm it |
 | `status`, `timeline`, `history` | Look at an order once, or at this computer's record of orders |
 | `track ORDER_ID` | Watch an order: prints it each time it changes, for 90 minutes unless you stop it with Ctrl-C (`--interval SECONDS`, `--for MINUTES`) |
-| `remind set 13:00 --days weekdays` | A notification at that time on this computer, unless you ordered that day. `remind list`, `remind off [TIME]`, `remind test`. It never orders anything. Linux and macOS; run `remind set` again after moving chowdeck or changing your Node version |
+| `remind set \| list \| off \| test` | A notification at a set time, unless you ordered that day. See [Reminders to eat](#reminders-to-eat) |
 | `vouchers list \| balances \| claim` | Use vouchers |
 | `config --max-spend` | Set your spending limit per order |
 | `skill`, `skill install` | Print or install the agent skill |
 
 `chowdeck --help` has every option. Orders can't be cancelled from here, because Chowdeck's server has no way to do it; use the Chowdeck app or support. `chowdeck cancel ORDER_ID` cancels nothing: it says so, shows the order's status, and fails.
+
+## Reminders to eat
+
+```bash
+chowdeck remind set 13:00 --days weekdays   # also: weekends, daily, or mon,wed,fri
+chowdeck remind test                        # show the notification now
+chowdeck remind list
+chowdeck remind off                         # or: remind off 13:00
+```
+
+At each time you set, your computer shows a notification, unless you already ordered that day. It never orders anything, and it only works while this computer is on. Your agent can set it up if you ask: "remind me to eat at 1pm on weekdays".
+
+Linux (systemd) and macOS only; on macOS it has passed the tests but hasn't been tried on a real Mac yet. Run `remind set` again after moving the chowdeck-cli folder or changing your Node version.
 
 ## Safety
 
