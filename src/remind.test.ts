@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { test } from "node:test";
 import type { Run } from "./keychain.js";
 import { checkEnvironment, DAY_NAMES, dayNames, dueNow, firedAfterSet, needNotifier, needScheduler, needTools, orderedOn, parseDays, parseTime, readReminders, systemNotifier, systemScheduler, type Reminders } from "./remind.js";
@@ -100,7 +100,7 @@ test("a reminders file that is not what this CLI wrote is reported as damaged, w
 });
 
 test("the check is given the data folder as a full path, and the notifier if one was named", () => {
-  assert.deepEqual(checkEnvironment("/data/chow", {}), { CHOWDECK_HOME: "/data/chow" });
+  assert.deepEqual(checkEnvironment(resolve("/data/chow"), {}), { CHOWDECK_HOME: resolve("/data/chow") }, "a full path is kept as it is");
   const relative = checkEnvironment("rel/chow", { CHOWDECK_NOTIFIER: "/opt/notify" });
   assert.equal(isAbsolute(relative.CHOWDECK_HOME!), true, "a folder given relative to here would mean another folder to the check");
   assert.match(relative.CHOWDECK_HOME!, /rel.chow$/);
