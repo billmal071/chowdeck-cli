@@ -52,7 +52,7 @@ If Chowdeck has given you a sandbox account, try it there first: `export CHOWDEC
 
 ## Where data lives
 
-`~/.config/chowdeck/<production|sandbox>/` (or `$CHOWDECK_HOME`): `tokens.json` (your sign-in, see below), `settings.json`, `cart.json`, `checkout.json` (the last prepared quote), `orders.jsonl` (order log) and `reminders.json`. Keep the folder private. To remove everything: run `chowdeck remind off` (it removes the reminders' entry in your system's schedule) and `chowdeck logout`, then `npm uninstall -g chowdeck-cli`, delete that folder and `~/.claude/skills/chowdeck`.
+`~/.config/chowdeck/<production|sandbox>/` (or `$CHOWDECK_HOME`): `tokens.json` (your sign-in, see below), `settings.json`, `cart.json`, `checkout.json` (the last prepared quote), `orders.jsonl` (order log) and `reminders.json`. Keep the folder private. To remove everything: if you set reminders, run `chowdeck remind off` (it removes their entry in your system's schedule); run `chowdeck logout`, then `npm uninstall -g chowdeck-cli`, delete that folder and `~/.claude/skills/chowdeck`.
 
 ## How your sign-in is stored
 

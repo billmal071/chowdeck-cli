@@ -78,7 +78,7 @@ chowdeck track ORDER_ID               # watch it as it moves
 | `pay options \| use wallet \| use card` | Choose how to pay (wallet by default) |
 | `quote`, `order` | Price the order, then review or confirm it |
 | `status`, `timeline`, `history` | Look at an order once, or at this computer's record of orders |
-| `track ORDER_ID` | Watch an order: prints it each time it changes, for 90 minutes unless you stop it with Ctrl-C (`--interval SECONDS`, `--for MINUTES`) |
+| `track ORDER_ID` | Watch an order: prints it each time it changes, for 90 minutes unless you stop it with Ctrl-C (`--interval SECONDS`, `--for MINUTES`). It doesn't stop by itself when the order arrives, and gives up early if Chowdeck refuses or stops answering |
 | `remind set \| list \| off \| test` | A notification at a set time, unless you ordered here that day. See [Reminders to eat](#reminders-to-eat) |
 | `vouchers list \| balances \| claim` | Use vouchers |
 | `config --max-spend` | Set your spending limit per order |
