@@ -28,16 +28,23 @@ const SERVICE = "chowdeck-cli";
 export const windowsTool = (...parts: string[]): string => win32.join(process.env.SystemRoot || "C:\\Windows", ...parts);
 
 /** Runs a system tool, giving it `input` on stdin so a secret is never an argument. */
-export const run: Run = (cmd, args, input = "") =>
+export const run = (cmd: string, args: string[], input = "", limitMs = 60_000): Promise<RunResult> =>
   new Promise((resolve, reject) => {
-    // Long enough for the user to answer an unlock prompt.
-    const child = spawn(cmd, args, { timeout: 60_000, windowsHide: true });
+    const child = spawn(cmd, args, { windowsHide: true });
+    // Long enough for the user to answer an unlock prompt. A timer of our own, cleared when the
+    // tool ends or can't be started: spawn's `timeout` keeps the command alive for the whole
+    // minute even when the tool was never found.
+    const limit = setTimeout(() => child.kill(), limitMs);
+    const settle = <T>(finish: (value: T) => void) => (value: T) => {
+      clearTimeout(limit);
+      finish(value);
+    };
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, out, err }));
+    child.on("error", settle(reject));
+    child.on("close", settle((code: number | null) => resolve({ code, out, err })));
     child.stdin.on("error", () => {}); // the tool may exit without reading
     child.stdin.end(input);
   });

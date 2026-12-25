@@ -6,7 +6,7 @@ import { isAbsolute, join } from "node:path";
 import type { EnvName } from "./env.js";
 import { writePrivate } from "./files.js";
 import { withLock } from "./lock.js";
-import type { Reminders } from "./remind.js";
+import { readReminders, type Reminders } from "./remind.js";
 import { Session } from "./session.js";
 
 // An empty variable counts as unset, and XDG_CONFIG_HOME must be absolute (as its specification
@@ -120,8 +120,9 @@ export class Store {
   }
 
   /** Meal reminders and the day each was last dealt with. */
-  reminders(): Promise<Reminders> {
-    return this.read<Reminders>("reminders.json", { reminders: [], fired: {} });
+  async reminders(): Promise<Reminders> {
+    // A file that can't be parsed, or holds something else, is reported as damaged (see readReminders).
+    return readReminders(await this.read<unknown>("reminders.json", { reminders: [], fired: {} }).catch(() => null));
   }
 
   saveReminders(r: Reminders): Promise<void> {
