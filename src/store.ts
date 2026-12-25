@@ -122,7 +122,11 @@ export class Store {
   /** Meal reminders and the day each was last dealt with. */
   async reminders(): Promise<Reminders> {
     // A file that can't be parsed, or holds something else, is reported as damaged (see readReminders).
-    return readReminders(await this.read<unknown>("reminders.json", { reminders: [], fired: {} }).catch(() => null));
+    const raw = await this.read<unknown>("reminders.json", { reminders: [], fired: {} }).catch((e: unknown) => {
+      if (e instanceof SyntaxError) return null; // not JSON: damaged
+      throw e; // a file that can't be opened is not one to wipe
+    });
+    return readReminders(raw);
   }
 
   saveReminders(r: Reminders): Promise<void> {

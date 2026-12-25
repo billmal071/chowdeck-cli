@@ -66,11 +66,12 @@ export const localDay = (d: Date): string => `${d.getFullYear()}-${String(d.getM
  * A reminder there could lead to a second order.
  */
 export function orderedOn(history: Record<string, unknown>[], now: Date): boolean {
+  const today = history.filter((e) => typeof e.at === "string" && localDay(new Date(e.at)) === localDay(now));
+  // Placed, or possibly placed: nothing logged later takes that back.
+  if (today.some((e) => e.event === "confirmed" || e.event === "confirm_unknown")) return true;
   const last = new Map<unknown, unknown>(); // the latest event of each checkout today
-  for (const e of history) {
-    if (typeof e.at === "string" && localDay(new Date(e.at)) === localDay(now)) last.set(e.checkout_id ?? "", e.event);
-  }
-  return [...last.values()].some((event) => event === "confirmed" || event === "confirm_unknown" || event === "confirm_attempt");
+  for (const e of today) last.set(e.checkout_id ?? "", e.event);
+  return [...last.values()].includes("confirm_attempt");
 }
 
 /** What is kept of `fired` when a reminder is set: one whose time has already passed today starts tomorrow. */
@@ -144,7 +145,10 @@ export interface Scheduler {
  * command that set the reminder: the data folder as a full path, and CHOWDECK_NOTIFIER if set.
  */
 export function checkEnvironment(dataRoot: string, env: NodeJS.ProcessEnv): Record<string, string> {
-  return { CHOWDECK_HOME: resolve(dataRoot), ...(env.CHOWDECK_NOTIFIER ? { CHOWDECK_NOTIFIER: env.CHOWDECK_NOTIFIER } : {}) };
+  const notifier = env.CHOWDECK_NOTIFIER;
+  // The check starts in another folder, so a path relative to this one would point nowhere. A bare
+  // name is left alone: the system finds it, wherever the check starts.
+  return { CHOWDECK_HOME: resolve(dataRoot), ...(notifier ? { CHOWDECK_NOTIFIER: /[\\/]/.test(notifier) ? resolve(notifier) : notifier } : {}) };
 }
 
 const NAME = "chowdeck-remind";
@@ -162,7 +166,15 @@ function plain(s: string): string {
  * (or removed, if it was not there), so a failed change never destroys a schedule that worked.
  */
 async function replacing(files: [string, string][], activate: () => Promise<void>): Promise<void> {
-  const before = await Promise.all(files.map(([file]) => readFile(file, "utf8").catch(() => null)));
+  // A file that is there but can't be read stops the change: it could not be put back.
+  const before = await Promise.all(
+    files.map(([file]) =>
+      readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
+        if (e.code === "ENOENT") return null;
+        throw e;
+      }),
+    ),
+  );
   try {
     for (const [file, text] of files) await writeFile(file, text);
     await activate();
@@ -187,7 +199,7 @@ function systemd(home: string, env: NodeJS.ProcessEnv, exec: Run): Scheduler {
       const startLine = command.map((c) => unitQuoted(c, true)).join(" ");
       const data = Object.entries(vars).map(([k, value]) => `Environment=${unitQuoted(`${k}=${value}`, false)}\n`).join("");
       await mkdir(dir, { recursive: true });
-      await replacing(
+      const change = replacing(
         [
           [service, `[Unit]\nDescription=chowdeck meal reminder check\n\n[Service]\nType=oneshot\n${data}ExecStart=${startLine}\n`],
           [timer, `[Unit]\nDescription=chowdeck meal reminder check, every five minutes\n\n[Timer]\nOnCalendar=*:0/5\n\n[Install]\nWantedBy=timers.target\n`],
@@ -199,6 +211,10 @@ function systemd(home: string, env: NodeJS.ProcessEnv, exec: Run): Scheduler {
           }
         },
       );
+      await change.catch(async (e: Error) => {
+        await systemctl("daemon-reload").catch(() => undefined); // the files are the old ones again: have systemd read them
+        throw e;
+      });
     },
     async remove() {
       // The files go whatever systemctl says: it fails when nothing was installed, and may not be there at all.
@@ -245,16 +261,17 @@ function launchd(home: string, exec: Run, uid: number): Scheduler {
 
 /**
  * Has the system run the reminder check every five minutes: the program named in
- * CHOWDECK_SCHEDULER (called with `install COMMAND...`, `remove` or `installed`; passing on the
- * environment the check needs is its own business) if there is one, else a systemd user timer on Linux
+ * CHOWDECK_SCHEDULER (called with `install NAME=VALUE... -- COMMAND...`, `remove` or `installed`;
+ * the NAME=VALUE pairs are what the check needs in its environment) if there is one, else a systemd user timer on Linux
  * or a launch agent on macOS. null where none is built.
  */
 export function systemScheduler(platform: string, home: string, env: NodeJS.ProcessEnv, exec: Run = run, uid: number = userInfo().uid): Scheduler | null {
   const own = env.CHOWDECK_SCHEDULER;
   if (own) {
     return {
-      async install(command) {
-        const r = await start(exec, "could not start the reminder schedule", own, ["install", ...command]);
+      async install(command, vars) {
+        const set = Object.entries(vars).map(([k, value]) => `${k}=${value}`);
+        const r = await start(exec, "could not start the reminder schedule", own, ["install", ...set, "--", ...command]);
         if (r.code !== 0) throw failed("could not start the reminder schedule", r);
       },
       async remove() {

@@ -59,6 +59,10 @@ test("an order counts for the day it was placed on, by this computer's clock", (
   assert.equal(orderedOn([entry("confirm_unknown", at(21, "09:30"))], noon), true, "an order that may have been placed counts: better no reminder than a second order");
   assert.equal(orderedOn([{ event: "confirmed" }, { event: "confirmed", at: "not a date" }, { event: "damaged" }], noon), false);
   assert.equal(orderedOn([], noon), false);
+  // Once an order was placed, or may have been, nothing logged later for the same checkout takes that back.
+  for (const outcome of ["confirmed", "confirm_unknown"]) {
+    assert.equal(orderedOn([{ event: outcome, checkout_id: "c1", at: at(21, "09:30").toISOString() }, { event: "confirm_failed", checkout_id: "c1", at: at(21, "10:00").toISOString() }], noon), true, outcome);
+  }
   // An attempt with nothing after it was cut short: the order may have been placed.
   const attempt = (id: string, when: string) => ({ event: "confirm_attempt", checkout_id: id, at: at(21, when).toISOString() });
   assert.equal(orderedOn([attempt("c1", "09:30")], noon), true);
@@ -105,6 +109,10 @@ test("the check is given the data folder as a full path, and the notifier if one
   assert.equal(isAbsolute(relative.CHOWDECK_HOME!), true, "a folder given relative to here would mean another folder to the check");
   assert.match(relative.CHOWDECK_HOME!, /rel.chow$/);
   assert.equal(relative.CHOWDECK_NOTIFIER, "/opt/notify");
+  // A notifier given as a path relative to here is made a full path too; a bare name is left for the system to find.
+  assert.equal(checkEnvironment("/d", { CHOWDECK_NOTIFIER: "./notify.sh" }).CHOWDECK_NOTIFIER, resolve("./notify.sh"));
+  assert.equal(checkEnvironment("/d", { CHOWDECK_NOTIFIER: "tools\\notify.cmd" }).CHOWDECK_NOTIFIER, resolve("tools\\notify.cmd"));
+  assert.equal(checkEnvironment("/d", { CHOWDECK_NOTIFIER: "notify-send" }).CHOWDECK_NOTIFIER, "notify-send");
 });
 
 test("with no desktop to notify, or on a system with no notifier built yet, there is none", () => {
@@ -192,7 +200,7 @@ test("Linux: what systemd would read as its own is escaped where it means someth
   for (const program of ["/opt/a$b/node", '/opt/a"b/node', "/opt/a'b/node", "/opt/a\\b/node"]) {
     await assert.rejects(s.install([program, "/cli.js"], {}), /can't be the program of a schedule: systemd refuses a path with \$, a quote or a backslash in it/, program);
   }
-  for (const text of ["/bin/node\nExecStartPre=/bin/evil", "/bin/node\rx", "/bin/no\tde", "/bin/no\u0000de"]) {
+  for (const text of ["/bin/node\nExecStartPre=/bin/evil", "/bin/node\rx", "/bin/no\tde", "/bin/no\u0000de", "/bin/no\u007fde", "/bin/no\u001bde"]) {
     await assert.rejects(s.install(["/bin/node", text], {}), /can't be written into a schedule: it holds a line break or another control character/, JSON.stringify(text));
     await assert.rejects(s.install(["/bin/node"], { CHOWDECK_HOME: text }), /can't be written into a schedule/);
   }
@@ -218,6 +226,18 @@ test("Linux: a schedule that can't be started is undone, and one that worked bef
   await assert.rejects(systemScheduler("linux", home, {}, refusing.exec)!.install(CHECK, { CHOWDECK_HOME: "/data/two" }), /could not start the reminder schedule/);
   assert.equal(readFileSync(join(unit, "chowdeck-remind.service"), "utf8"), working);
   assert.equal(await without.installed(), true);
+
+  // A schedule file that is there but can't be read is not written over, and so not lost.
+  const odd = dir();
+  mkdirSync(join(odd, ".config", "systemd", "user", "chowdeck-remind.service"), { recursive: true });
+  await assert.rejects(systemScheduler("linux", odd, {}, tool().exec)!.install(CHECK, {}), /EISDIR/);
+  assert.equal(existsSync(join(odd, ".config", "systemd", "user", "chowdeck-remind.service")), true);
+  assert.equal(existsSync(join(odd, ".config", "systemd", "user", "chowdeck-remind.timer")), false);
+
+  // After a change that failed, systemd is told to read the files again, since they are the old ones once more.
+  const reloads = tool(({ args }) => (args.includes("enable") ? { code: 1 } : {}));
+  await assert.rejects(systemScheduler("linux", home, {}, reloads.exec)!.install(CHECK, {}), /could not start the reminder schedule \(exit 1\)/);
+  assert.deepEqual(reloads.calls.map((c) => c.args[1]), ["daemon-reload", "enable", "daemon-reload"]);
 
   // Removing works even when systemctl can't be started: the files are what matters.
   await without.remove();
@@ -273,11 +293,12 @@ test("macOS: a launch agent that can't be loaded is undone, and one that worked 
 test("a program named in CHOWDECK_SCHEDULER is asked to install and remove the check, on any system", async () => {
   const t = tool(({ args }) => (args[0] === "installed" ? { code: 1 } : {}));
   const s = systemScheduler("win32", dir(), { CHOWDECK_SCHEDULER: "/opt/my scheduler" }, t.exec)!;
-  await s.install(["/opt/node", "/cli.js", "remind", "tick"], { CHOWDECK_HOME: "/data" });
+  await s.install(["/opt/node", "/cli.js", "remind", "tick"], { CHOWDECK_HOME: "/data", CHOWDECK_NOTIFIER: "/opt/n" });
   assert.equal(await s.installed(), false);
   await s.remove();
   assert.deepEqual(t.calls, [
-    { cmd: "/opt/my scheduler", args: ["install", "/opt/node", "/cli.js", "remind", "tick"] },
+    // What the check needs in its environment, then the command, with "--" between.
+    { cmd: "/opt/my scheduler", args: ["install", "CHOWDECK_HOME=/data", "CHOWDECK_NOTIFIER=/opt/n", "--", "/opt/node", "/cli.js", "remind", "tick"] },
     { cmd: "/opt/my scheduler", args: ["installed"] },
     { cmd: "/opt/my scheduler", args: ["remove"] },
   ]);

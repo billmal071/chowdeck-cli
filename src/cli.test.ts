@@ -2375,10 +2375,12 @@ test("remind set has the system run the check, and list and off show and remove 
     const set = await go("remind", "set", "13:00", "--days", "weekdays");
     assert.match(set, /^reminding at 13:00 \(weekdays\), unless you have ordered that day\. It only shows a notification, and only while this computer is on\.\nThe first one is the next time 13:00 comes round\. See one now with `chowdeck remind test`\.\nIf you move chowdeck or change your Node version, run this again\.\n$/);
     const [installed] = tools.calls();
+    const gap = installed!.indexOf("--");
     assert.equal(installed![0], "install");
-    assert.equal(installed![2], CLI, "the check is this very program, by its full path");
-    assert.deepEqual(installed!.slice(3), ["remind", "tick"]);
-    assert.match(installed![1]!, /node/);
+    assert.deepEqual(installed!.slice(1, gap), [`CHOWDECK_HOME=${home}`, `CHOWDECK_NOTIFIER=${process.execPath}`], "the check is told where this command keeps its data, and which notifier it used");
+    assert.match(installed![gap + 1]!, /node/);
+    assert.equal(installed![gap + 2], CLI, "the check is this very program, by its full path");
+    assert.deepEqual(installed!.slice(gap + 3), ["remind", "tick"]);
 
     await go("remind", "set", "8:30");
     assert.equal(await go("remind", "list"), "  08:30  daily\n  13:00  weekdays\n");
@@ -2392,6 +2394,11 @@ test("remind set has the system run the check, and list and off show and remove 
     assert.equal(missing.out, "  08:30  daily\n  13:00  mon,wed\n");
     assert.equal(missing.err, "warning: the schedule that runs these reminders is not installed on this computer, so none will be shown; run `chowdeck remind set TIME` again\n");
     rmSync(tools.absent);
+    // A scheduler that can't be asked is a warning too: the list is still shown.
+    const unasked = await runWith({ ...tools.env, CHOWDECK_SCHEDULER: join(tmpdir(), "no-such-chowdeck-tool") }, "remind", "list");
+    assert.equal(unasked.code, 0);
+    assert.equal(unasked.out, "  08:30  daily\n  13:00  mon,wed\n");
+    assert.match(unasked.err, /^warning: could not check whether the schedule that runs these reminders is installed \(.*could not be started.*\)\n$/);
 
     assert.equal(await go("remind", "off", "13:00"), "removed; still reminding at 08:30\n");
     assert.equal(tools.calls().some((c) => c[0] === "remove"), false, "the check stays while a reminder is left");
@@ -2407,7 +2414,7 @@ test("remind set has the system run the check, and list and off show and remove 
   }
 });
 
-test("a reminder set after its time has passed today is first shown tomorrow, and the check is told where the data is", async () => {
+test("a reminder set after its time has passed today is first shown tomorrow", async () => {
   const { fake, runWith, home } = await setup();
   const tools = standInTools();
   try {
@@ -2416,8 +2423,6 @@ test("a reminder set after its time has passed today is first shown tomorrow, an
     assert.equal(state(home, "reminders.json").fired[now]?.length, 10, "marked as dealt with for today");
     assert.equal((await runWith(tools.env, "remind", "tick")).out, "no reminder is due\n", "typed at lunchtime, it does not go off five minutes later");
     assert.equal(tools.calls().some((c) => c[0] === "Time to eat"), false);
-    // CHOWDECK_HOME reaches the check through the environment the scheduler is given, not by luck.
-    assert.equal(JSON.parse(readFileSync(join(home, "production", "reminders.json"), "utf8")).reminders.length, 1);
   } finally {
     await fake.stop();
   }
@@ -2538,6 +2543,12 @@ test("a damaged reminders file is named as such, installs nothing, and remind of
     assert.equal((await runWith(tools.env, "remind", "off")).out, "reminders are off\n");
     assert.deepEqual(tools.calls(), [["remove"]]);
     assert.equal((await runWith(tools.env, "remind", "set", "13:00")).code, 0, "and reminders can be set again");
+    // A file that can't be opened at all is another matter: nothing says to wipe it.
+    rmSync(join(home, "production", "reminders.json"));
+    mkdirSync(join(home, "production", "reminders.json"));
+    const unreadable = await runWith(tools.env, "remind", "list");
+    assert.match(unreadable.err, /EISDIR/);
+    assert.doesNotMatch(unreadable.err, /damaged/);
   } finally {
     await fake.stop();
   }
