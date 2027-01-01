@@ -9,7 +9,7 @@ Let your AI agent order from [Chowdeck](https://chowdeck.com): food, groceries a
 
 See [the website](https://chowdeck.godofshinobi.dev) for a quick look. You get a `chowdeck` command that works in any terminal, and a skill that teaches agents how to use it. It runs on Chowdeck's official MCP server. This is an independent project, not made by Chowdeck.
 
-> **Status: early.** Sign-in, addresses, search, menus, options, carts and listing payment options work on the real Chowdeck. No quote or order has gone all the way through there yet, only against a local stand-in server, and the same goes for watching an order with `track`. Check every quote before you confirm. Want to help test it safely? See [the website](https://chowdeck.godofshinobi.dev/#test).
+> **Status: early.** Sign-in, addresses, search, menus, options, carts and payment work on the real Chowdeck: all you need to pay is money in your Chowdeck wallet or a saved card. Watching an order with `track` has only been tried against a local stand-in server. Check every quote before you confirm. Want to help test it safely? See [the website](https://chowdeck.godofshinobi.dev/#test).
 
 ## Install
 
