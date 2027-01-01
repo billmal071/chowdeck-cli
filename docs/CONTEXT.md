@@ -14,7 +14,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 | Safety: dry run, exact-quote confirmation, spend cap, no auto-retry, order log | Built and tested |
 | Agent skill | Rewritten for the MCP flow |
 | OAuth client document | Live on GitHub Pages at `https://chowdeck.godofshinobi.dev/oauth/client.json` (`docs/CNAME`). Changing the domain breaks sign-in until `src/env.ts` and `docs/oauth/client.json` match it, because Chowdeck does not follow redirects |
-| Live test against Chowdeck | **Partly done (2026-12-22, production, by the user):** sign-in, tools, search, menu, item, addresses, cart sync and payment options work. `prepare_checkout` was reached but refused (empty wallet), so no real quote or order has been seen |
+| Live test against Chowdeck | **Partly done (2026-12-22, production, by the user):** sign-in, tools, search, menu, item, addresses, cart sync and payment options work. Reported by the user on 2027-01-01: they have tested paying and it works, with money in the wallet or a saved card. No real quote, order or timeline reply has been captured here, so the field names are still guesses, and `track` has not been reported as tried |
 | Saved sign-in | Encrypted with the key in the system keychain; verified with a real Linux keyring. macOS and Windows code is tested only with stand-ins for the system tools |
 | Sandbox | Registration is disabled; Chowdeck must provision an account (asked for on 2026-12-22 if the user sent the request). Until then use production for browsing and quotes only, with `config --max-spend 1` |
 | Cancel orders | Not possible: the MCP server has no cancellation tool (22 tools listed on 2026-12-24, none cancels). `cancel` says so and fails |
@@ -57,7 +57,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 Do these on the computer that is signed in. A cloud session can't sign in.
 
-1. **Get a real quote.** Blocked until the user funds the wallet or saves a card in the Chowdeck app. Set `chowdeck config --max-spend 1` first so the CLI refuses to order. Then:
+1. **Capture the real replies.** Paying works (the user's test, 2027-01-01), but no quote reply has been saved to read the field names from. This needs money in the wallet or a saved card. Set `chowdeck config --max-spend 1` first so the CLI refuses to order. Then:
    ```bash
    chowdeck quote --json > quote.json 2> quote-error.txt
    node scripts/shape.mjs quote.json
