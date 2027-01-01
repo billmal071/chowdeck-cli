@@ -206,7 +206,7 @@ chowdeck remind test</pre></div>
         <div class="code"><pre tabindex="0">chowdeck config --max-spend 1</pre></div>
       </li>
       <li>
-        <p>Find a vendor, read its menu and ask for a price. A quote pays nothing, but it does put the items in your real Chowdeck cart, so empty that in the app afterwards. Chowdeck only gives a price when your wallet covers the order. If an item has required options, <code>chowdeck item VENDOR_ID ITEM_ID</code> lists them.</p>
+        <p>Find a vendor, read its menu and ask for a price. A quote pays nothing, but it does put the items in your real Chowdeck cart, so empty that in the app afterwards. If you pay from your wallet, Chowdeck only gives a price when it covers the order. If an item has required options, <code>chowdeck item VENDOR_ID ITEM_ID</code> lists them.</p>
         <div class="code"><pre tabindex="0">chowdeck search "jollof"
 chowdeck menu VENDOR_ID
 chowdeck cart add VENDOR_ID ITEM_ID
@@ -224,7 +224,7 @@ node scripts/shape.mjs reply.json</pre></div>
     <h2>Where it stands</h2>
     <ul class="limits">
       <li><strong>Works with the real Chowdeck:</strong> sign-in, saved addresses, search, menus, options, carts and paying. All you need is money in your Chowdeck wallet or a saved card.</li>
-      <li><strong>Not proven there yet:</strong> watching an order with <code>track</code>, which passes against a stand-in server only. Check every quote before you say yes.</li>
+      <li><strong>Not proven there yet:</strong> among others, watching an order with <code>track</code> and vouchers, which pass against a stand-in server only. Check every quote before you say yes.</li>
       <li><strong>Reminders:</strong> shown for real on Linux. On macOS they have only passed the tests, and Windows has none yet.</li>
       <li><strong>Checked on every change:</strong> the tests run on Linux, macOS and Windows, and every change is reviewed before it is merged.</li>
       <li><strong>No cancelling from here.</strong> Chowdeck's server offers no way to do it; use the Chowdeck app or support.</li>

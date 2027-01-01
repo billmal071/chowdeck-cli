@@ -1,6 +1,6 @@
 # Project context and decisions
 
-Read this first when picking the project up in a new session. Last updated 2026-12-22.
+Read this first when picking the project up in a new session. Last updated 2027-01-01.
 
 ## Goal
 
@@ -32,7 +32,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 - **Real reply fields** (production, 2026-12-22). Vendors: `id`, `name`, `location`, `currency`, `is_open`, `is_temporarily_unavailable`, `opening_time_text`, `delivery_price`, `minimum_order_amount`, `minimum_delivery_time`, `maximum_delivery_time`. Catalog items: `id`, `name`, `price`, `discount_price` (equal to `price` when not discounted), `in_stock`, `is_active`, `is_published`, `maximum_quantity`, `container_name`, `container_price` (packaging), `modifiers[]` = groups with `id`, `name`, `minimum_selection`, `maximum_selection`, `items[]` (`id`, `name`, `price`, `in_stock`). Addresses: `id`, `pretty_name`, `city`, `state`. Payment options: `type`, `pretty_name`, `is_current_active` (the wallet has no `id`; a card's fields are unseen).
 - Cart item sent: `{item_id, type: "menu", quantity, modifiers: [{id, menu_group_id, quantity}], pack_reference}`.
 - An underfunded wallet makes `prepare_checkout` fail with code 400 and `data: {shortfall, currency}`, so there is no price until the wallet covers the order.
-- **Still unseen:** a successful `prepare_checkout` (names inside `quote.amounts`) and `confirm_checkout` (order ID). The CLI refuses to order if it can't identify the payable total. Next: run `chowdeck quote --json`, then `scripts/shape.mjs`, and tighten `quoteTotal` in `src/fields.ts`.
+- **Reply not captured here:** a successful `prepare_checkout` (names inside `quote.amounts`) and `confirm_checkout` (order ID). The CLI refuses to order if it can't identify the payable total. Next: run `chowdeck quote --json`, then `scripts/shape.mjs`, and tighten `quoteTotal` in `src/fields.ts`.
 - No cancellation or refund tool, and no documented rate-limit numbers (only: back off on 429).
 
 ## History
@@ -57,7 +57,7 @@ A CLI plus an agent skill so a person's AI assistant can order on Chowdeck (Nige
 
 Do these on the computer that is signed in. A cloud session can't sign in.
 
-1. **Capture the real replies.** Paying works (the user's test, 2027-01-01), but no quote reply has been saved to read the field names from. This needs money in the wallet or a saved card. Set `chowdeck config --max-spend 1` first so the CLI refuses to order. Then:
+1. **Capture the real replies.** Paying works (reported by the user on 2027-01-01), but no quote reply has been saved to read the field names from. This needs money in the wallet or a saved card. Set `chowdeck config --max-spend 1` first so the CLI refuses to order. Then:
    ```bash
    chowdeck quote --json > quote.json 2> quote-error.txt
    node scripts/shape.mjs quote.json
@@ -83,7 +83,7 @@ Do these on the computer that is signed in. A cloud session can't sign in.
      - If the checkout can't be saved as `confirming` after the attempt was logged (a full disk), the command stops with the bare file error and nothing is sent, but `history` shows an attempt with no result. Say "nothing was ordered" there, with a test that makes that one write fail (a script loaded through `NODE_OPTIONS=--require` that wraps `fs.promises.rename` can).
      - A sign-in server that sends its headers and then stalls is not stopped by the 30 s timeout: a renewal waited five minutes in a test, holding the sign-in lock, and then counted as a refusal. Older than `track`, and it does not affect whether an order is sent. Put a time limit on reading the reply in `tokenRequest` (`src/oauth.ts`), and check `src/mcp.ts` for the same.
      - A quote that waited for another quote uses the address and payment method read before the wait; if they changed, its result is thrown away at the end and it must be run again.
-3. **One small real order.** The user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
+3. **Capture a real order's replies.** On the next real order, the user picks it, sees the full quote, sets the spend cap just above it and runs `chowdeck order --confirm` themselves. An agent must not run it to test. Quotes expire within about 5 minutes. Save the reply's structure, then check `status`, `timeline` and `history`.
 4. **Update the status notes** in `README.md` ("Status: early") and `docs/index.html` ("Where it stands"), and the status table above.
 5. **Try the skill with a real agent** (`chowdeck skill install`) with the cap at 1: it should ask about required options, show the whole quote and stop for approval.
 6. **Publish to npm** from the user's account. `chowdeck-cli` was free on 2026-12-22. Then make `npm install -g chowdeck-cli` the install step in the README, website and skill. The first publish is by hand (`npm publish`); then add the trusted publisher on npmjs.com (GitHub Actions, `billmal071/chowdeck-cli`, workflow `release.yml`, environment `npm`) so later versions publish from a GitHub release whose tag is `v` + the `package.json` version.
